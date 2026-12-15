@@ -73,7 +73,7 @@ ApplicationWindow {
     function verdict(v) { return verdicts.find(x => x.value === v) || null; }
     readonly property var modes: [
         { value: "light", label: Fili.tr("Light mode"), text: Fili.tr("Douane never asks. A program without a rule goes everywhere; only your rules refuse.") },
-        { value: "medium", label: Fili.tr("Medium mode"), text: Fili.tr("The first connection of a program is announced once, with Refuse at hand.") },
+        { value: "medium", label: Fili.tr("Medium mode"), text: Fili.tr("The first connection of a program is announced once, with Refuse at hand; a program you own (built or downloaded) is asked first.") },
         { value: "strict", label: Fili.tr("Strict mode"), text: Fili.tr("A program without a rule is refused, then asked: allow, local network only or never.") }
     ]
     function modeLabel(m) { const x = modes.find(y => y.value === m); return x ? x.label : m; }

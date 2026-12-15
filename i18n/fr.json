@@ -174,7 +174,7 @@
   "Rules": "Règles",
   "The change did not work": "Le changement n’a pas marché",
   "The engine is not installed: outgoing connections are not filtered": "Le moteur n’est pas installé : les connexions sortantes ne sont pas filtrées",
-  "The first connection of a program is announced once, with Refuse at hand.": "La première connexion d’un programme est annoncée une fois, avec Refuser à portée de main.",
+  "The first connection of a program is announced once, with Refuse at hand; a program you own (built or downloaded) is asked first.": "La première connexion d’un programme est annoncée une fois, avec Refuser à portée de main ; un programme qui vous appartient (compilé ou téléchargé) est d’abord demandé.",
   "The incoming firewall of Filigrane is not here": "Le pare-feu entrant de Filigrane n’est pas là",
   "The incoming firewall of Filigrane is not on this computer.": "Le pare-feu entrant de Filigrane n’est pas sur cet ordinateur.",
   "The local network": "Le réseau local",

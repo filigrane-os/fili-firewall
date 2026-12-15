@@ -14,6 +14,7 @@ pub struct Fields {
     pub i_ino: u32,        // inode.i_ino
     pub i_sb: u32,         // inode.i_sb
     pub i_generation: u32, // inode.i_generation
+    pub i_uid: u32,        // inode.i_uid (kuid_t: its value first)
     pub s_dev: u32,        // super_block.s_dev
 }
 
@@ -114,6 +115,7 @@ fn fields_in(b: &[u8]) -> Result<Fields, String> {
         i_ino: t.field("inode", "i_ino")?,
         i_sb: t.field("inode", "i_sb")?,
         i_generation: t.field("inode", "i_generation")?,
+        i_uid: t.field("inode", "i_uid")?,
         s_dev: t.field("super_block", "s_dev")?,
     })
 }

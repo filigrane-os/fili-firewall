@@ -31,6 +31,8 @@ trap cleanup EXIT INT TERM
 
 # Programs of their own: copies have their own inode, so a rule on a copy touches nothing else
 for name in none lan all; do cp /usr/bin/bash "$TMP/net-$name"; done
+# A program the user owns (built or downloaded by them): "unverified"
+cp /usr/bin/bash "$TMP/own-bash" && chown "$USER_ID" "$TMP/own-bash"
 cp /usr/bin/python3 "$TMP/py-none"
 cat > "$TMP/rules.toml" <<RULES
 mode = "light"
@@ -118,6 +120,7 @@ mode medium
 expect allowed "medium, no rule, first connection" "$(run user /usr/bin/bash -c "$(tcp $WAN 443)")"
 expect allowed "medium, no rule, second connection" "$(run user /usr/bin/bash -c "$(tcp $WAN 443)")"
 expect refused "medium, rule none" "$(run user "$TMP/net-none" -c "$(tcp $WAN 443)")"
+expect refused "medium, unverified program without a rule" "$(run user "$TMP/own-bash" -c "$(tcp $WAN 443)")"
 mode light
 expect allowed "light again, no rule" "$(run user /usr/bin/bash -c "$(tcp $WAN 443)")"
 

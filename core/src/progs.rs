@@ -92,6 +92,7 @@ const KEY: i16 = -16; // device at -16, inode at -8
 const TMP: i16 = -24;
 const GEN: i16 = -32;
 const ACC: i16 = -36;
+const OWN: i16 = -40; // owner of the program file (level 0)
 const EVT: i16 = -96; // Event, 56 bytes
 
 // struct bpf_sock_addr
@@ -157,6 +158,7 @@ pub fn program(family: u32, f: &Fields, rules: RawFd, events: RawFd, seen: RawFd
     a.store32(FP, EVT + 4, R0);
     a.call(CURRENT_PID).rsh_imm(R0, 32).store32(FP, EVT, R0);
     a.store32_imm(FP, ACC, 0);
+    a.store32_imm(FP, OWN, 0);
     a.call(CURRENT_TASK).mov(R7, R0);
     for level in 0..DEPTH {
         let next = format!("next{level}");
@@ -170,6 +172,7 @@ pub fn program(family: u32, f: &Fields, rules: RawFd, events: RawFd, seen: RawFd
         follow(&mut a, R9, R8, f.i_sb);
         read(&mut a, KEY, 4, R9, f.s_dev);
         if level == 0 {
+            read(&mut a, OWN, 4, R8, f.i_uid);
             a.load64(R1, FP, KEY + 8).store64(FP, EVT + 24, R1);
             a.load32(R1, FP, KEY).store32(FP, EVT + 32, R1);
             a.load32(R1, FP, GEN).store32(FP, EVT + 36, R1);
@@ -197,6 +200,11 @@ pub fn program(family: u32, f: &Fields, rules: RawFd, events: RawFd, seen: RawFd
     a.load32(R1, R0, 0).store32(FP, ACC, R1);
     a.store32_imm(FP, EVT + 20, UNRULED as i32);
     a.load32(R1, R0, 4).jump(Cond::Ne32(R1, ANNOUNCE as i32), "ruled");
+    // Medium: a program not owned by root (in a folder the user can write: unverified) is refused and asked, as in strict
+    a.load32(R1, FP, OWN).jump(Cond::Eq32(R1, 0), "verified");
+    a.store32_imm(FP, ACC, NONE as i32);
+    a.jump(Cond::Always, "ruled");
+    a.label("verified");
     // Medium: the first connection of this program since boot is announced, once (key: the program itself)
     a.load32(R1, FP, EVT + 32).store32(FP, KEY, R1);
     a.load64(R1, FP, EVT + 24).store64(FP, KEY + 8, R1);
@@ -341,7 +349,18 @@ mod tests {
 
     #[test]
     fn the_programs_assemble() {
-        let f = Fields { parent: 1, tgid: 2, mm: 3, exe_file: 4, f_inode: 5, i_ino: 6, i_sb: 7, i_generation: 8, s_dev: 9 };
+        let f = Fields {
+            parent: 1,
+            tgid: 2,
+            mm: 3,
+            exe_file: 4,
+            f_inode: 5,
+            i_ino: 6,
+            i_sb: 7,
+            i_generation: 8,
+            i_uid: 10,
+            s_dev: 9,
+        };
         for family in [4, 6] {
             let code = program(family, &f, 3, 4, 5);
             assert!(code.len() < 4096, "{}", code.len());
