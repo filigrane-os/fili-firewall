@@ -14,7 +14,7 @@ the runit service `fili-firewall`; nothing of Douane stays running as root.
   `~/.local/bin/claude`) gets its rule on the link: the rule follows the updates, and the previous version stays
   allowed while it still runs.
 - Modes: `light` (default, a program without a rule goes out); `medium` (its first connection is announced, and a
-  program the user owns, or one run by an agent's session (`fili-ai-session`), is refused and asked); `strict` (a program without a rule is refused, then asked: Allow once,
+  program the user owns, or one run by an agent's session (Lia's `fili-ai-session` and `fili-ai-daemon`), is refused and asked); `strict` (a program without a rule is refused, then asked: Allow once,
   Always allow, Local network only, Never). "Allow once" is not a rule: it lasts while the program runs.
 
 ```

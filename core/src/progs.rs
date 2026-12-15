@@ -21,7 +21,7 @@ pub const FIRST_USER: i32 = 1000;
 pub const ALL: u32 = 1;
 pub const LAN: u32 = 2;
 pub const NONE: u32 = 3;
-// Not a verdict: the mark of an agent's session (fili-ai-session). What it runs without a rule is asked in medium
+// Not a verdict: the mark of an agent's session (Lia's fili-ai-session, fili-ai-daemon). What it runs without a rule is asked in medium
 pub const AGENT: u32 = 4;
 // Rule value: the verdict, then the generation of the file (or ANY when the file system has none we can read)
 pub const ANY: u32 = u32::MAX;

@@ -78,11 +78,15 @@ fn stamp_path() -> String {
     format!("/run/fili-firewall{}.programs", pin_dir().trim_start_matches(&format!("{BPFFS}/fili-firewall")).replace('/', "_"))
 }
 
-// The programs that run an agent's session (Lia's fili-ai-session); the bench names its own
+// The programs that run an agent's session: Lia's fili-ai-session (agents in a terminal) and fili-ai-daemon (the agent of
+// its window); the bench names its own
 fn agent_sessions() -> Vec<String> {
     match std::env::var("FILI_FIREWALL_AGENTS") {
         Ok(list) => list.split(':').filter(|p| p.starts_with('/')).map(String::from).collect(),
-        Err(_) => vec!["/usr/bin/fili-ai-session".into(), "/usr/local/bin/fili-ai-session".into()],
+        Err(_) => ["fili-ai-session", "fili-ai-daemon"]
+            .iter()
+            .flat_map(|p| [format!("/usr/bin/{p}"), format!("/usr/local/bin/{p}")])
+            .collect(),
     }
 }
 
