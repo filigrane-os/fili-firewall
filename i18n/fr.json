@@ -198,7 +198,7 @@
   "{} used the network for the first time": "{} a utilisé le réseau pour la première fois",
   "It has no rule, so Douane let it through. Refuse it, or keep it to the local network; nothing to do to let it go on.": "Il n’a pas de règle, Douane l’a laissé passer. Refusez-le ou limitez-le au réseau local ; rien à faire pour le laisser continuer.",
   "{} wants the network": "{} veut accéder au réseau",
-  "It has no rule, so Douane refused its connection. Your answer becomes its rule; the application may have to try again.": "Il n’a pas de règle, Douane a refusé sa connexion. Votre réponse devient sa règle ; l’application devra peut-être réessayer.",
+  "No rule yet, so its connection was refused. Your answer becomes its rule.": "Pas encore de règle : sa connexion a été refusée. Votre réponse devient sa règle.",
   "Refuse": "Refuser",
   "Never": "Jamais",
   "Allow once": "Autoriser une fois",

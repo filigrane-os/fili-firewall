@@ -291,10 +291,7 @@ impl Notifier {
                 let name = apps::name_of(&asked, &self.launchers);
                 ask(
                     &tr("{} wants the network", &[&name]),
-                    &tr(
-                        "It has no rule, so Douane refused its connection. Your answer becomes its rule; the application may have to try again.",
-                        &[],
-                    ),
+                    &tr("No rule yet, so its connection was refused. Your answer becomes its rule.", &[]),
                     &[
                         ("once", tr("Allow once", &[])),
                         ("all", tr("Always allow", &[])),

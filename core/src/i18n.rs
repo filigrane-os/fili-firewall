@@ -33,13 +33,25 @@ fn parse(text: &str) -> HashMap<String, String> {
     out
 }
 
+// The language chosen in Filigrane (FILI_LANG, then ~/.local/state/filigrane/locale, as the other applications), else the
+// locale; the tests keep the English texts of the code
+fn lang() -> String {
+    if cfg!(test) {
+        return "en".into();
+    }
+    let state = env::var("XDG_STATE_HOME").unwrap_or_else(|_| format!("{}/.local/state", env::var("HOME").unwrap_or_default()));
+    let chosen = std::fs::read_to_string(format!("{state}/filigrane/locale")).map(|s| s.trim().to_string()).unwrap_or_default();
+    env::var("FILI_LANG")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .or(Some(chosen).filter(|v| !v.is_empty()))
+        .or_else(|| ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|k| env::var(k).ok().filter(|v| !v.is_empty())))
+        .unwrap_or_default()
+}
+
 fn table() -> &'static HashMap<String, String> {
     static T: OnceLock<HashMap<String, String>> = OnceLock::new();
-    T.get_or_init(|| {
-        let l =
-            ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|k| env::var(k).ok().filter(|s| !s.is_empty())).unwrap_or_default();
-        if l.starts_with("fr") { parse(FR) } else { HashMap::new() }
-    })
+    T.get_or_init(|| if lang().starts_with("fr") { parse(FR) } else { HashMap::new() })
 }
 
 // The message in the user's language; `{}` are replaced in order by `args`
