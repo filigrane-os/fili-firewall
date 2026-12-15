@@ -124,7 +124,10 @@ expect allowed "sites, an allowed name, in a child" "$(run user "$TMP/net-sites"
 expect refused "sites, another name" "$(run user "$TMP/net-sites" -c "$(tcp dns.google 443)")"
 expect refused "sites, an address never resolved" "$(run user "$TMP/net-sites" -c "$(tcp 9.9.9.9 443)")"
 expect allowed "sites, loopback" "$(run user "$TMP/net-sites" -c "$(tcp 127.0.0.1 9)")"
-expect refused "sites, under rule none" "$(run user "$TMP/net-none" -c "$TMP/net-sites -c '$(tcp one.one.one.one 443)'; true")"
+# 1.1.1.1 is an answer for one.one.one.one, learned above: reached by its address alone, but not under a rule none (whose
+# refusal of the name lookup would not show as "Operation not permitted")
+expect allowed "sites, an address its name resolved to" "$(run user "$TMP/net-sites" -c "$(tcp 1.1.1.1 443)")"
+expect refused "sites, under rule none" "$(run user "$TMP/net-none" -c "$TMP/net-sites -c '$(tcp 1.1.1.1 443)'; true")"
 
 # A package update: a new file takes the place of the old one; after refresh it is recognised again
 cp /usr/bin/bash "$TMP/net-none.new" && mv "$TMP/net-none.new" "$TMP/net-none"
