@@ -1,7 +1,8 @@
 # Douane (fili-firewall)
 
-Which program may reach the network. A rule per application: `all`, `lan` (the local network only) or `none`. The rules
-are enforced in the kernel by four small eBPF programs on the root cgroup (TCP and UDP, IPv4 and IPv6), loaded at boot by
+Which program may reach the network. A rule per application: `all`, `sites` (the host names you list), `lan` (the local network
+only) or `none`. The rules are enforced in the kernel by small eBPF programs on the root cgroup (TCP and UDP, IPv4 and
+IPv6, and the DNS answers of the `sites` rules), loaded at boot by
 the runit service `fili-firewall`; nothing of Douane stays running as root.
 
 - A program is recognised by its file (device, inode, generation), not by its name: a copy or a program that renames
@@ -19,9 +20,15 @@ the runit service `fili-firewall`; nothing of Douane stays running as root.
 - An application may declare its program's default (`/usr/share/filigrane/shell/firewall/<program>.toml`, from its
   package: root's files for root's programs under `/usr` only), shown with its reason; the user's own rule replaces it.
   A declared "none" or "local network" is the program's own, not inherited by what it starts (the browser it opens).
+- `sites`: the program may ask the name servers of `/etc/resolv.conf`, and connect only to the addresses they answered
+  for its listed names (each name whole: `www.example.org` is not `example.org`). Limits: a site sharing its addresses
+  with others (a CDN) opens those others too; DNS over HTTPS or TLS, and DNS over TCP, are not read (the program then
+  reaches nothing); an address stays allowed about 19 hours, whatever its TTL; an address the program resolved before
+  the rule is refused until it asks again.
 
 ```
 fili-firewall-engine rule add fili-preview none --note "a PDF viewer has no reason to go online"
+fili-firewall-engine rule add /usr/bin/curl sites --site api.example.org --site example.org
 fili-firewall-engine rule list
 fili-firewall-engine refusals
 fili-firewall-engine status
