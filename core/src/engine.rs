@@ -78,6 +78,14 @@ fn stamp_path() -> String {
     format!("/run/fili-firewall{}.programs", pin_dir().trim_start_matches(&format!("{BPFFS}/fili-firewall")).replace('/', "_"))
 }
 
+// The programs that run an agent's session (Lia's fili-ai-session); the bench names its own
+fn agent_sessions() -> Vec<String> {
+    match std::env::var("FILI_FIREWALL_AGENTS") {
+        Ok(list) => list.split(':').filter(|p| p.starts_with('/')).map(String::from).collect(),
+        Err(_) => vec!["/usr/bin/fili-ai-session".into(), "/usr/local/bin/fili-ai-session".into()],
+    }
+}
+
 // Programs allowed once ("Allow once"): one path per line, kept in /run (gone at boot) and by root only. An entry lasts
 // while a process runs that program; `sync` drops the others, and a rule for the program replaces it
 pub fn once_path() -> String {
@@ -194,6 +202,15 @@ pub fn sync(r: &rules::Rules) -> io::Result<Vec<String>> {
                 want.push((progs::key(id.dev, id.ino), progs::value(rule.allow.kernel(), id.generation.unwrap_or(progs::ANY))))
             }
             Err(_) => missing.push(path.clone()),
+        }
+    }
+    // The sessions of the agents: a mark, not a rule (what they run is asked in medium), unless the user wrote one
+    for path in agent_sessions() {
+        if r.apps.contains_key(&path) {
+            continue;
+        }
+        if let Ok(id) = ident::of(Path::new(&path)) {
+            want.push((progs::key(id.dev, id.ino), progs::value(progs::AGENT, progs::ANY)));
         }
     }
     // Allowed once: while the program runs, unless a rule says otherwise

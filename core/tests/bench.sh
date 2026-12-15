@@ -16,6 +16,7 @@ CG=/sys/fs/cgroup/fili-firewall-bench
 TMP=$(mktemp -d /tmp/fili-firewall-bench.XXXXXX)
 chmod 755 "$TMP"
 export FILI_FIREWALL_PIN=/sys/fs/bpf/fili-firewall-bench
+export FILI_FIREWALL_AGENTS="$TMP/agent-session"
 export FILI_FIREWALL_ROOT_RULES="$TMP/rules.toml"
 export FILI_FIREWALL_SUDO=none
 export LC_ALL=C
@@ -34,6 +35,7 @@ for name in none lan all; do cp /usr/bin/bash "$TMP/net-$name"; done
 # A program the user owns (built or downloaded by them): "unverified"
 cp /usr/bin/bash "$TMP/own-bash" && chown "$USER_ID" "$TMP/own-bash"
 cp /usr/bin/bash "$TMP/once-bash"
+cp /usr/bin/bash "$TMP/agent-session"
 cp /usr/bin/python3 "$TMP/py-none"
 cat > "$TMP/rules.toml" <<RULES
 mode = "light"
@@ -131,6 +133,9 @@ expect allowed "medium, no rule, first connection" "$(run user /usr/bin/bash -c 
 expect allowed "medium, no rule, second connection" "$(run user /usr/bin/bash -c "$(tcp $WAN 443)")"
 expect refused "medium, rule none" "$(run user "$TMP/net-none" -c "$(tcp $WAN 443)")"
 expect refused "medium, unverified program without a rule" "$(run user "$TMP/own-bash" -c "$(tcp $WAN 443)")"
+expect refused "medium, a tool run by an agent" "$(run user "$TMP/agent-session" -c "/usr/bin/bash -c '$(tcp $WAN 443)'; true")"
+expect refused "medium, the agent's session itself" "$(run user "$TMP/agent-session" -c "$(tcp $WAN 443)")"
+expect allowed "medium, a tool with a rule, run by an agent" "$(run user "$TMP/agent-session" -c "$TMP/net-all -c '$(tcp $WAN 443)'; true")"
 mode light
 expect allowed "light again, no rule" "$(run user /usr/bin/bash -c "$(tcp $WAN 443)")"
 

@@ -21,6 +21,8 @@ pub const FIRST_USER: i32 = 1000;
 pub const ALL: u32 = 1;
 pub const LAN: u32 = 2;
 pub const NONE: u32 = 3;
+// Not a verdict: the mark of an agent's session (fili-ai-session). What it runs without a rule is asked in medium
+pub const AGENT: u32 = 4;
 // Rule value: the verdict, then the generation of the file (or ANY when the file system has none we can read)
 pub const ANY: u32 = u32::MAX;
 // The entry of the mode, for the programs without a rule: its verdict, then ANNOUNCE or 0
@@ -93,6 +95,7 @@ const TMP: i16 = -24;
 const GEN: i16 = -32;
 const ACC: i16 = -36;
 const OWN: i16 = -40; // owner of the program file (level 0)
+const AGT: i16 = -44; // 1 when the chain goes through an agent's session
 const EVT: i16 = -96; // Event, 56 bytes
 
 // struct bpf_sock_addr
@@ -159,6 +162,7 @@ pub fn program(family: u32, f: &Fields, rules: RawFd, events: RawFd, seen: RawFd
     a.call(CURRENT_PID).rsh_imm(R0, 32).store32(FP, EVT, R0);
     a.store32_imm(FP, ACC, 0);
     a.store32_imm(FP, OWN, 0);
+    a.store32_imm(FP, AGT, 0);
     a.call(CURRENT_TASK).mov(R7, R0);
     for level in 0..DEPTH {
         let next = format!("next{level}");
@@ -185,7 +189,11 @@ pub fn program(family: u32, f: &Fields, rules: RawFd, events: RawFd, seen: RawFd
         a.load32(R1, R0, 4).jump(Cond::Eq32(R1, ANY as i32), &found);
         a.load32(R2, FP, GEN).jump(Cond::Ne32R(R1, R2), &next);
         a.label(&found);
-        a.load32(R1, R0, 0).load32(R2, FP, ACC).jump(Cond::GeR(R2, R1), &next);
+        let rule = format!("rule{level}");
+        a.load32(R1, R0, 0).jump(Cond::Ne32(R1, AGENT as i32), &rule);
+        a.store32_imm(FP, AGT, 1).jump(Cond::Always, &next);
+        a.label(&rule);
+        a.load32(R2, FP, ACC).jump(Cond::GeR(R2, R1), &next);
         a.store32(FP, ACC, R1);
         a.label(&next);
         if level + 1 < DEPTH {
@@ -200,8 +208,11 @@ pub fn program(family: u32, f: &Fields, rules: RawFd, events: RawFd, seen: RawFd
     a.load32(R1, R0, 0).store32(FP, ACC, R1);
     a.store32_imm(FP, EVT + 20, UNRULED as i32);
     a.load32(R1, R0, 4).jump(Cond::Ne32(R1, ANNOUNCE as i32), "ruled");
-    // Medium: a program not owned by root (in a folder the user can write: unverified) is refused and asked, as in strict
+    // Medium: a program not owned by root (in a folder the user can write: unverified), or run by an agent, is refused
+    // and asked, as in strict
+    a.load32(R1, FP, AGT).jump(Cond::Ne32(R1, 0), "unverified");
     a.load32(R1, FP, OWN).jump(Cond::Eq32(R1, 0), "verified");
+    a.label("unverified");
     a.store32_imm(FP, ACC, NONE as i32);
     a.jump(Cond::Always, "ruled");
     a.label("verified");
