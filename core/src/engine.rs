@@ -59,15 +59,50 @@ fn mount_bpffs() -> io::Result<()> {
 pub fn load(cgroup: &str, r: &rules::Rules) -> io::Result<Vec<String>> {
     step(BPFFS, mount_bpffs())?;
     unload()?;
-    let done = attach(cgroup).and_then(|()| sync(r));
-    if done.is_err() {
-        let _ = unload();
+    let fields = btf::fields().map_err(io::Error::other)?;
+    let done = attach(cgroup, &fields).and_then(|()| sync(r));
+    match &done {
+        // What was loaded, and where: an engine of another version reloads instead of syncing (`sync_or_reload`)
+        Ok(_) => {
+            let _ = fs::write(stamp_path(), format!("{}\n{cgroup}\n", fingerprint(&fields)));
+        }
+        Err(_) => {
+            let _ = unload();
+        }
     }
     done
 }
 
-fn attach(cgroup: &str) -> io::Result<()> {
+// The stamp of the loaded programs, outside bpffs (which holds pinned objects only); one per pin folder, for the bench
+fn stamp_path() -> String {
+    format!("/run/fili-firewall{}.programs", pin_dir().trim_start_matches(&format!("{BPFFS}/fili-firewall")).replace('/', "_"))
+}
+
+// The programs this engine would load, without the map descriptors (they change at each load)
+fn fingerprint(fields: &btf::Fields) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for family in [4, 6] {
+        progs::program(family, fields, 0, 0, 0).hash(&mut h);
+    }
+    format!("{:016x}", h.finish())
+}
+
+// Puts the rules in the map, after reloading the programs when the kernel still runs those of an older engine (a
+// package update replaces the files, not what the kernel runs)
+pub fn sync_or_reload(r: &rules::Rules) -> io::Result<Vec<String>> {
+    let stamp = fs::read_to_string(stamp_path()).unwrap_or_default();
+    let mut lines = stamp.lines();
+    let (old, cgroup) = (lines.next().unwrap_or(""), lines.next().unwrap_or(ROOT_CGROUP).to_string());
     let fields = btf::fields().map_err(io::Error::other)?;
+    if old == fingerprint(&fields) {
+        return sync(r);
+    }
+    eprintln!("fili-firewall: the kernel runs programs of another engine: reloading them");
+    load(&cgroup, r)
+}
+
+fn attach(cgroup: &str, fields: &btf::Fields) -> io::Result<()> {
     let group = step(cgroup, fs::File::open(cgroup))?;
     let dir = pin_dir();
     step(&dir, fs::create_dir(&dir))?;
@@ -82,7 +117,7 @@ fn attach(cgroup: &str) -> io::Result<()> {
         ("sendmsg4", 4, UDP4_SENDMSG),
         ("sendmsg6", 6, UDP6_SENDMSG),
     ] {
-        let code = progs::program(family, &fields, rules.as_raw_fd(), events.as_raw_fd(), seen.as_raw_fd());
+        let code = progs::program(family, fields, rules.as_raw_fd(), events.as_raw_fd(), seen.as_raw_fd());
         let prog = bpf::load(name, PROG_SOCK_ADDR, at, &code)?;
         // The pin keeps the link, the link keeps the program; removing the pin detaches it
         let link = step(name, bpf::link(&prog, group.as_raw_fd(), at))?;
@@ -96,6 +131,7 @@ fn attach(cgroup: &str) -> io::Result<()> {
 }
 
 pub fn unload() -> io::Result<()> {
+    let _ = fs::remove_file(stamp_path());
     let dir = pin_dir();
     if !Path::new(&dir).exists() {
         return Ok(());

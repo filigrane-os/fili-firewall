@@ -42,7 +42,7 @@ fn stdin_rules() -> Result<rules::Rules, String> {
 fn install(new: &rules::Rules) -> Result<(), String> {
     write_atomic(Path::new(&root_rules_path()), &rules::write(new), 0o644).map_err(|e| e.to_string())?;
     if engine::loaded() {
-        engine::sync(new).map_err(|e| e.to_string())?;
+        engine::sync_or_reload(new).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -67,7 +67,7 @@ fn root_verb(verb: &str, args: &[String]) -> Result<(), String> {
         "unload" => engine::unload().map_err(|e| e.to_string()),
         "refresh" => {
             if engine::loaded() {
-                engine::sync(&read_rules(Path::new(&root_rules_path()))?).map_err(|e| e.to_string())?;
+                engine::sync_or_reload(&read_rules(Path::new(&root_rules_path()))?).map_err(|e| e.to_string())?;
             }
             Ok(())
         }

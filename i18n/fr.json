@@ -207,5 +207,6 @@
   "everywhere, their first connection announced (medium mode)": "partout, leur première connexion annoncée (mode moyen)",
   "Light mode": "Mode léger",
   "Medium mode": "Mode moyen",
-  "Strict mode": "Mode strict"
+  "Strict mode": "Mode strict",
+  "It has no rule, and strict mode refuses the programs without one. Douane cannot tell which program it is, so it cannot ask.": "Il n’a pas de règle, et le mode strict refuse les programmes sans règle. Douane ne sait pas de quel programme il s’agit, il ne peut donc pas demander."
 }

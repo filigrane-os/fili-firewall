@@ -6,7 +6,7 @@
 // answer becomes a rule of origin "asked" (`fili-firewall-engine rule answer`), and allowing asks for the password. It also watches the folders of the programs that have a rule: a package update puts a
 // new file (a new inode) in place, and the kernel would no longer recognise the program; the watcher then asks root to read
 // the rules again (`refresh`, allowed without a password, it changes nothing but the map).
-use crate::{apps, bpf, engine, i18n::tr, progs, rules};
+use crate::{apps, bpf, engine, i18n::tr, ident, progs, rules};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     env, fs, io,
@@ -135,10 +135,27 @@ impl Ring {
 // ---- who was refused ----
 
 fn program_of(e: &progs::Event) -> String {
-    fs::read_link(format!("/proc/{}/exe", e.pid))
-        .ok()
-        .map(|p| p.to_string_lossy().trim_end_matches(" (deleted)").to_string())
-        .unwrap_or_else(|| e.program())
+    exe_of(e.pid).or_else(|| by_name(e)).unwrap_or_else(|| e.program())
+}
+
+fn exe_of(pid: u32) -> Option<String> {
+    fs::read_link(format!("/proc/{pid}/exe")).ok().map(|p| p.to_string_lossy().trim_end_matches(" (deleted)").to_string())
+}
+
+// The program of an event when /proc does not tell it: it has ended, or it holds capabilities (ping), which hides its
+// exe from the user. Its name is looked up in PATH, and kept only if it is the very file the kernel saw
+fn by_name(e: &progs::Event) -> Option<String> {
+    let name = e.program();
+    if name.is_empty() || name.contains('/') {
+        return None;
+    }
+    let path = env::var("PATH").unwrap_or_default();
+    path.split(':')
+        .filter(|d| d.starts_with('/'))
+        .map(|d| format!("{d}/{name}"))
+        .find(|p| fs::canonicalize(p).ok().and_then(|p| ident::of(&p).ok()).is_some_and(|id| id.dev == e.dev && id.ino == e.ino))
+        .and_then(|p| fs::canonicalize(p).ok())
+        .map(|p| p.to_string_lossy().into_owned())
 }
 
 pub fn user_rules_path() -> PathBuf {
@@ -161,11 +178,14 @@ fn spawn(cmd: &str, args: &[&str]) {
 
 // The program a question is about: the process itself, or the first of its parents that is not an interpreter (a script
 // inherits the rule of the application that runs it). None when it already ended
-fn program_to_ask(pid: u32) -> Option<String> {
-    let mut pid = pid;
-    for _ in 0..progs::DEPTH {
-        let exe = fs::read_link(format!("/proc/{pid}/exe")).ok()?;
-        let exe = exe.to_string_lossy().trim_end_matches(" (deleted)").to_string();
+fn program_to_ask(e: &progs::Event) -> Option<String> {
+    let mut pid = e.pid;
+    for level in 0..progs::DEPTH {
+        let exe = match exe_of(pid) {
+            Some(exe) => exe,
+            None if level == 0 => return by_name(e).filter(|p| !rules::is_interpreter(p)),
+            None => return None,
+        };
         if !rules::is_interpreter(&exe) {
             return Some(exe);
         }
@@ -234,7 +254,7 @@ impl Notifier {
 
     // Medium: the first connection of a program without a rule, allowed, said once
     fn announce(&mut self, e: &progs::Event) {
-        let Some(path) = program_to_ask(e.pid) else { return };
+        let Some(path) = program_to_ask(e) else { return };
         if !self.announced.insert(path.clone()) {
             return;
         }
@@ -265,7 +285,7 @@ impl Notifier {
         self.last.insert(path.clone(), Instant::now());
         // Strict: no rule yet, so a question; the answer is the rule
         if e.unruled == progs::UNRULED {
-            if let Some(asked) = program_to_ask(e.pid) {
+            if let Some(asked) = program_to_ask(e) {
                 let name = apps::name_of(&asked, &self.launchers);
                 ask(
                     &tr("{} wants the network", &[&name]),
@@ -280,17 +300,15 @@ impl Notifier {
             }
         }
         let name = apps::name_of(&path, &self.launchers);
-        spawn(
-            "notify-send",
-            &[
-                "-a",
-                "Douane",
-                "-i",
-                "fili-firewall",
-                &tr("{} was refused the network", &[&name]),
-                &tr("Douane blocked its connection, as its rule says. Change the rule: fili-firewall rule set {}", &[&path]),
-            ],
-        );
+        let body = if e.unruled == progs::UNRULED {
+            tr(
+                "It has no rule, and strict mode refuses the programs without one. Douane cannot tell which program it is, so it cannot ask.",
+                &[],
+            )
+        } else {
+            tr("Douane blocked its connection, as its rule says. Change the rule: fili-firewall rule set {}", &[&path])
+        };
+        spawn("notify-send", &["-a", "Douane", "-i", "fili-firewall", &tr("{} was refused the network", &[&name]), &body]);
     }
 }
 
@@ -407,6 +425,19 @@ pub fn run() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A program whose /proc entry cannot be read (ended, or holding capabilities) is found in PATH by its name, only
+    // when it is the very file of the event
+    #[test]
+    fn program_found_by_name() {
+        let sh = fs::canonicalize("/bin/sh").unwrap();
+        let id = ident::of(&sh).unwrap();
+        let mut e = progs::Event { pid: u32::MAX, dev: id.dev, ino: id.ino, ..Default::default() };
+        e.comm[..2].copy_from_slice(b"sh");
+        assert_eq!(program_of(&e), sh.to_string_lossy());
+        e.ino += 1;
+        assert_eq!(program_of(&e), "sh");
+    }
 
     #[test]
     fn counts_keep_thirty_days() {
