@@ -120,8 +120,14 @@ expect allowed "strict, rule all" "$(run user "$TMP/net-all" -c "$(tcp $WAN 443)
 expect allowed "strict, no rule under rule all" "$(run user "$TMP/net-all" -c "/usr/bin/bash -c '$(tcp $WAN 443)'; true")"
 # Allow once: while a process runs the program, then gone at the next sync
 expect refused "strict, before allow once" "$(run user "$TMP/once-bash" -c "$(tcp $WAN 443)")"
-"$TMP/once-bash" -c 'sleep 30' &
+# "; true": a lone command would replace bash (exec), and nothing would run once-bash any more
+"$TMP/once-bash" -c 'sleep 30; true' &
 ONCE=$!
+# The engine looks for a process running once-bash: wait for the fork to have become it
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+	[ "$(readlink "/proc/$ONCE/exe")" = "$TMP/once-bash" ] && break
+	sleep 0.1
+done
 "$ENGINE" once "$TMP/once-bash"
 expect allowed "strict, allowed once, while it runs" "$(run user "$TMP/once-bash" -c "$(tcp $WAN 443)")"
 kill "$ONCE" && wait "$ONCE" 2>/dev/null
