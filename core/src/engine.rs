@@ -19,7 +19,9 @@ pub const EVENTS_SIZE: u32 = 64 * 1024;
 // Sites: names of the rules, addresses they resolved to (LRU: the oldest go first), name servers
 pub const NAMES_ENTRIES: u32 = 4096;
 pub const ADDRS_ENTRIES: u32 = 4096;
-pub const RESOLVERS_ENTRIES: u32 = 16;
+pub // Sockets of "sites" programs that asked a resolver (by cookie), the oldest forgotten first
+const DNS_ENTRIES: u32 = 1024;
+const RESOLVERS_ENTRIES: u32 = 16;
 const PROG_CGROUP_SKB: u32 = 8;
 const INET_INGRESS: u32 = 0;
 
@@ -196,7 +198,7 @@ fn attach(cgroup: &str, fields: &btf::Fields) -> io::Result<()> {
         step("names map", bpf::map_flags(bpf::HASH, progs::SCRATCH as u32, 4, NAMES_ENTRIES, bpf::NO_PREALLOC, "fw_names"))?;
     let addrs = step("addrs map", bpf::map(bpf::LRU_HASH, 32, 8, ADDRS_ENTRIES, "fw_addrs"))?;
     let resolvers = step("resolvers map", bpf::map(bpf::HASH, 16, 4, RESOLVERS_ENTRIES, "fw_resolvers"))?;
-    let dns = step("dns map", bpf::map_flags(bpf::SK_STORAGE, 4, 16, 0, bpf::NO_PREALLOC, "fw_dns"))?;
+    let dns = step("dns map", bpf::map(bpf::LRU_HASH, 8, 16, DNS_ENTRIES, "fw_dns"))?;
     let scratch = step("scratch map", bpf::map(bpf::PERCPU_ARRAY, 4, progs::SCRATCH as u32, 1, "fw_scratch"))?;
     let maps = progs::Maps {
         rules: rules.as_raw_fd(),

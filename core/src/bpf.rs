@@ -19,8 +19,7 @@ pub const HASH: u32 = 1;
 pub const LRU_HASH: u32 = 9;
 pub const RINGBUF: u32 = 27;
 pub const PERCPU_ARRAY: u32 = 6;
-pub const SK_STORAGE: u32 = 24;
-// Map flags: entries allocated when written (needed by SK_STORAGE)
+// Map flags: entries allocated when written
 pub const NO_PREALLOC: u32 = 1;
 
 // union bpf_attr, filled by offset

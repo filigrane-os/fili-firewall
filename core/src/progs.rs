@@ -63,7 +63,7 @@ pub struct Maps {
     pub names: RawFd,     // program key + name as DNS writes it (rules::wire) → 1: the sites of a rule
     pub addrs: RawFd,     // program key + IPv6 address (IPv4 as ::ffff:a.b.c.d) → until when (ktime, ns), LRU
     pub resolvers: RawFd, // IPv6 address → 1: the name servers of /etc/resolv.conf
-    pub dns: RawFd,       // socket storage: the program key of a "sites" rule, on its sockets to a resolver
+    pub dns: RawFd,       // socket cookie → the program key of a "sites" rule, on its sockets to a resolver
     pub scratch: RawFd,   // per-CPU array of one SCRATCH: the key of `names` being built
 }
 pub const SCRATCH: usize = 16 + crate::rules::WIRE;
@@ -131,9 +131,7 @@ const RINGBUF_OUTPUT: i32 = 130;
 const UPDATE: i32 = 2;
 const KTIME: i32 = 5;
 const SKB_LOAD_BYTES: i32 = 26;
-const SK_FULLSOCK: i32 = 95;
-const SK_STORAGE_GET: i32 = 107;
-const F_CREATE: i32 = 1;
+const SOCKET_COOKIE: i32 = 46;
 
 // Stack
 const KEY: i16 = -16; // device at -16, inode at -8
@@ -149,7 +147,6 @@ const LOOK: i16 = -128; // key of `addrs`: the program holding a "sites" rule (1
 const USER_IP4: i16 = 4;
 const USER_IP6: i16 = 8;
 const USER_PORT: i16 = 24;
-const SOCK: i16 = 64;
 const DNS_PORT: i32 = 0x3500; // 53, network order read as a little-endian word
 
 // Copies `size` bytes of kernel memory at r`base` + `off` to the stack at `to` (zeroes when it cannot)
@@ -312,9 +309,8 @@ pub fn program(family: u32, f: &Fields, m: &Maps) -> Vec<u64> {
     a.load32(R1, R6, USER_PORT).jump(Cond::Ne32(R1, DNS_PORT), "classify");
     a.map(R1, m.resolvers).mov(R2, FP).add_imm(R2, (LOOK + 16) as i32).call(LOOKUP);
     a.jump(Cond::Eq(R0, 0), "classify");
-    a.map(R1, m.dns).load64(R2, R6, SOCK).mov(R3, FP).add_imm(R3, LOOK as i32).mov_imm(R4, F_CREATE).call(SK_STORAGE_GET);
-    a.jump(Cond::Eq(R0, 0), "allow");
-    a.load64(R1, FP, LOOK).store64(R0, 0, R1).load64(R1, FP, LOOK + 8).store64(R0, 8, R1);
+    a.mov(R1, R6).call(SOCKET_COOKIE).store64(FP, TMP, R0);
+    a.map(R1, m.dns).mov(R2, FP).add_imm(R2, TMP as i32).mov(R3, FP).add_imm(R3, LOOK as i32).mov_imm(R4, 0).call(UPDATE);
     a.jump(Cond::Always, "allow");
     a.label("classify");
     if family == 4 {
@@ -348,6 +344,7 @@ const D_PKT: i16 = -48; // 40 bytes of headers
 const D_LOOK: i16 = -80; // key of `addrs`
 const D_EXP: i16 = -88; // until when
 const D_RR: i16 = -104; // a resource record: name pointer, type, class, TTL, length (12)
+const D_COOKIE: i16 = -112; // key of `dns`: the socket's cookie
 // struct __sk_buff
 const SKB_LEN: i16 = 0;
 const SKB_SK: i16 = 168;
@@ -361,8 +358,8 @@ pub fn dns(m: &Maps) -> Vec<u64> {
     a.mov(R6, R1);
     // A marked socket, else nothing to do (every other packet ends here)
     a.load64(R1, R6, SKB_SK).jump(Cond::Eq(R1, 0), "out");
-    a.call(SK_FULLSOCK).jump(Cond::Eq(R0, 0), "out");
-    a.mov(R2, R0).map(R1, m.dns).mov_imm(R3, 0).mov_imm(R4, 0).call(SK_STORAGE_GET);
+    a.mov(R1, R6).call(SOCKET_COOKIE).store64(FP, D_COOKIE, R0);
+    a.map(R1, m.dns).mov(R2, FP).add_imm(R2, D_COOKIE as i32).call(LOOKUP);
     a.jump(Cond::Eq(R0, 0), "out");
     a.load64(R1, R0, 0).store64(FP, D_LOOK, R1).load64(R1, R0, 8).store64(FP, D_LOOK + 8, R1);
     // IP header: UDP, from a resolver
@@ -595,7 +592,7 @@ mod tests {
         assert_eq!(EVENT, 56);
     }
 
-    // The DNS program on a packet: a small machine with the stack, the scratch value, the socket storage and the maps
+    // The DNS program on a packet: a small machine with the stack, the scratch value, the socket's mark and the maps
     // as regions of memory (a pointer is region << 32 | offset)
     const STACK: u64 = 1 << 32;
     const SCR: u64 = 2 << 32;
@@ -687,11 +684,7 @@ mod tests {
         }
         fn call(&mut self, helper: i32, r: &[u64; 11]) -> u64 {
             match helper {
-                SK_FULLSOCK => r[1],
-                SK_STORAGE_GET => {
-                    assert_eq!(r[1], MAPS.dns as u64);
-                    if self.store.is_some() { STORE } else { 0 }
-                }
+                SOCKET_COOKIE => 77,
                 SKB_LOAD_BYTES => {
                     let (from, n) = (r[2] as usize, r[4] as usize);
                     if from + n > self.packet.len() {
@@ -705,6 +698,10 @@ mod tests {
                     let map = r[1] as i32;
                     if map == MAPS.scratch {
                         return SCR;
+                    }
+                    if map == MAPS.dns {
+                        assert_eq!(u64::from_le_bytes(self.mem(r[2], 8).try_into().unwrap()), 77);
+                        return if self.store.is_some() { STORE } else { 0 };
                     }
                     let n = if map == MAPS.names { SCRATCH } else { 16 };
                     let key = self.mem(r[2], n).to_vec();
