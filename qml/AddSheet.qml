@@ -151,7 +151,7 @@ FiliDialog {
         Text {
             id: goLabel
             anchors.verticalCenter: parent.verticalCenter
-            text: Fili.tr("May go")
+            text: Fili.tr("Outgoing")
             font.family: FiliTheme.font
             font.pixelSize: FiliTheme.size
             color: FiliTheme.text

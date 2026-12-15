@@ -105,7 +105,7 @@ Rectangle {
             }
 
             // ---- Where it may go ----
-            FiliPanelSection { width: parent.width; text: Fili.tr("Network") }
+            FiliPanelSection { width: parent.width; text: Fili.tr("Outgoing Connections") }
             Text {
                 width: parent.width
                 wrapMode: Text.Wrap
@@ -139,6 +139,20 @@ Rectangle {
                 font.family: FiliTheme.font
                 font.pixelSize: FiliTheme.sizeSmall
                 color: FiliTheme.textSecondary
+            }
+
+            Text {
+                width: parent.width
+                wrapMode: Text.Wrap
+                text: Fili.tr("The connections this program opens; their replies come back through them. What other computers may open towards this one is set by port, in Incoming.")
+                font.family: FiliTheme.font
+                font.pixelSize: FiliTheme.sizeSmall
+                color: FiliTheme.textSecondary
+            }
+            FiliButton {
+                iconName: "router"
+                label: Fili.tr("Incoming Connections…")
+                onClicked: panel.win.setPage("ports")
             }
 
             // ---- Why ----

@@ -66,9 +66,9 @@ ApplicationWindow {
 
     // ---- Words -----------------------------------------------------------------------------------------------------
     readonly property var verdicts: [
-        { value: "all", label: Fili.tr("Everywhere"), hue: "green", icon: "globe", text: Fili.tr("The program may reach any address.") },
-        { value: "lan", label: Fili.tr("Local network only"), hue: "blue", icon: "router", text: Fili.tr("This network and this computer, nothing beyond the router.") },
-        { value: "none", label: Fili.tr("No network"), hue: "red", icon: "circle-off", text: Fili.tr("Every connection is refused, the local network too.") }
+        { value: "all", label: Fili.tr("Internet and local network"), hue: "green", icon: "globe", text: Fili.tr("It may connect to any address, on the internet or on the local network.") },
+        { value: "lan", label: Fili.tr("Local network only"), hue: "blue", icon: "router", text: Fili.tr("It may connect to this computer and to the devices of the local network (printer, NAS, phone), nothing beyond the router.") },
+        { value: "none", label: Fili.tr("Blocked"), hue: "red", icon: "circle-off", text: Fili.tr("It may not connect anywhere, not even to the local network.") }
     ]
     function verdict(v) { return verdicts.find(x => x.value === v) || null; }
     readonly property var modes: [
