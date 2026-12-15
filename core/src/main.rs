@@ -11,7 +11,8 @@ use std::{
 
 const USAGE: &str = "usage: fili-firewall-engine VERB
   rule add PROGRAM all|lan|none [--note TEXT]   a rule for a program (path, command or application name)
-  rule set PROGRAM all|lan|none [--note TEXT]   change a rule
+  rule add PROGRAM sites --site NAME...         only the addresses of these names (one.one.one.one, example.org)
+  rule set PROGRAM VERDICT [--site NAME...] [--note TEXT]   change a rule
   rule rm PROGRAM                               remove a rule
   rule answer PROGRAM all|lan|none              the answer to a question of Douane, kept as a rule
   rule once PROGRAM                             allow a program while it runs, without a rule
@@ -152,12 +153,29 @@ fn rule_verb(args: &[String]) -> Result<(), String> {
     match args {
         [v, what, allow, rest @ ..] if v == "add" || v == "set" => {
             let path = program(what, &launchers)?;
-            let allow = rules::Verdict::parse(allow).ok_or_else(|| tr("allow must be all, lan or none", &[]))?;
-            let note = match rest {
-                [] => None,
-                [flag, text] if flag == "--note" => Some(text.clone()),
-                _ => return Err(USAGE.into()),
-            };
+            let allow = rules::Verdict::parse(allow).ok_or_else(|| tr("allow must be all, sites, lan or none", &[]))?;
+            let mut note = None;
+            let mut sites = Vec::new();
+            let mut rest = rest;
+            while let [flag, value, more @ ..] = rest {
+                match flag.as_str() {
+                    "--note" => note = Some(value.clone()),
+                    "--site" => {
+                        let n = rules::site(value)?;
+                        if !sites.contains(&n) {
+                            sites.push(n);
+                        }
+                    }
+                    _ => return Err(USAGE.into()),
+                }
+                rest = more;
+            }
+            if !rest.is_empty() {
+                return Err(USAGE.into());
+            }
+            if (allow == rules::Verdict::Sites) != !sites.is_empty() {
+                return Err(tr("sites needs at least one --site NAME, and --site only goes with sites", &[]));
+            }
             let exists = r.apps.contains_key(&path);
             if v == "add" && exists {
                 return Err(tr("{} already has a rule: use rule set", &[&path]));
@@ -168,6 +186,7 @@ fn rule_verb(args: &[String]) -> Result<(), String> {
             let old = r.apps.get(&path).cloned();
             let rule = rules::Rule {
                 allow,
+                sites,
                 note: note.or_else(|| old.as_ref().map(|o| o.note.clone())).unwrap_or_default(),
                 origin: "written".into(),
                 date: watch::today(),
@@ -180,12 +199,17 @@ fn rule_verb(args: &[String]) -> Result<(), String> {
         }
         // The answer to a question (watch.rs): the program is the exact path the watcher saw; the rule says it was asked
         [v, path, allow] if v == "answer" => {
-            let allow = rules::Verdict::parse(allow).ok_or_else(|| tr("allow must be all, lan or none", &[]))?;
+            let allow = rules::Verdict::parse(allow)
+                .filter(|a| *a != rules::Verdict::Sites)
+                .ok_or_else(|| tr("allow must be all, lan or none", &[]))?;
             if !path.starts_with('/') || rules::is_interpreter(path) {
                 return Err(tr("{} cannot have a rule of its own", &[path]));
             }
             let note = r.apps.get(path).map(|o| o.note.clone()).unwrap_or_default();
-            r.apps.insert(path.clone(), rules::Rule { allow, note, origin: "asked".into(), date: watch::today() });
+            r.apps.insert(
+                path.clone(),
+                rules::Rule { allow, sites: Vec::new(), note, origin: "asked".into(), date: watch::today() },
+            );
             save(&r)
         }
         [v, path] if v == "once" => {
@@ -215,10 +239,11 @@ fn rule_verb(args: &[String]) -> Result<(), String> {
                     .iter()
                     .map(|(p, x)| {
                         format!(
-                            "{{\"program\":{},\"name\":{},\"allow\":{},\"note\":{},\"origin\":{},\"date\":{},\"found\":{}}}",
+                            "{{\"program\":{},\"name\":{},\"allow\":{},\"sites\":[{}],\"note\":{},\"origin\":{},\"date\":{},\"found\":{}}}",
                             json_string(p),
                             json_string(&apps::name_of(p, &launchers)),
                             json_string(x.allow.name()),
+                            x.sites.iter().map(|n| json_string(n)).collect::<Vec<_>>().join(","),
                             json_string(&x.note),
                             json_string(&x.origin),
                             json_string(&x.date),
@@ -233,6 +258,9 @@ fn rule_verb(args: &[String]) -> Result<(), String> {
                     let mut note = if x.note.is_empty() { String::new() } else { format!("  ({})", x.note) };
                     if x.origin == "package" {
                         note = format!("  [{}]{note}", tr("declared by the application", &[]));
+                    }
+                    if !x.sites.is_empty() {
+                        note = format!("  {{{}}}{note}", x.sites.join(", "));
                     }
                     println!("{:5} {} — {}{note}", x.allow.name(), apps::name_of(p, &launchers), p);
                 }

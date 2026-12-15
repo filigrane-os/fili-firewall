@@ -18,6 +18,10 @@ pub const LINK_CREATE: libc::c_int = 28;
 pub const HASH: u32 = 1;
 pub const LRU_HASH: u32 = 9;
 pub const RINGBUF: u32 = 27;
+pub const PERCPU_ARRAY: u32 = 6;
+pub const SK_STORAGE: u32 = 24;
+// Map flags: entries allocated when written (needed by SK_STORAGE)
+pub const NO_PREALLOC: u32 = 1;
 
 // union bpf_attr, filled by offset
 #[repr(C, align(8))]
@@ -65,7 +69,10 @@ pub fn get(path: &str, flags: u32) -> io::Result<OwnedFd> {
 }
 
 pub fn map(kind: u32, key: u32, value: u32, entries: u32, name: &str) -> io::Result<OwnedFd> {
-    Attr::new().u32(0, kind).u32(4, key).u32(8, value).u32(12, entries).name(28, name).fd(MAP_CREATE)
+    map_flags(kind, key, value, entries, 0, name)
+}
+pub fn map_flags(kind: u32, key: u32, value: u32, entries: u32, flags: u32, name: &str) -> io::Result<OwnedFd> {
+    Attr::new().u32(0, kind).u32(4, key).u32(8, value).u32(12, entries).u32(16, flags).name(28, name).fd(MAP_CREATE)
 }
 
 // Map elements: key and value as bytes of the right size
@@ -148,6 +155,10 @@ pub enum Cond {
     Ne32(Reg, i32),
     Ne32R(Reg, Reg), // registers, 32 bits
     GeR(Reg, Reg),   // registers, unsigned
+    Gt(Reg, i32),    // unsigned
+    Ge(Reg, i32),    // unsigned
+    LtR(Reg, Reg),   // registers, unsigned
+    Slt(Reg, i32),   // signed
 }
 
 enum Item {
@@ -185,6 +196,30 @@ impl Asm {
     }
     pub fn rsh_imm(&mut self, dst: Reg, imm: i32) -> &mut Asm {
         self.raw(op(0x77, dst, 0, 0, imm))
+    }
+    pub fn lsh_imm(&mut self, dst: Reg, imm: i32) -> &mut Asm {
+        self.raw(op(0x67, dst, 0, 0, imm))
+    }
+    pub fn and_imm(&mut self, dst: Reg, imm: i32) -> &mut Asm {
+        self.raw(op(0x57, dst, 0, 0, imm))
+    }
+    pub fn add(&mut self, dst: Reg, src: Reg) -> &mut Asm {
+        self.raw(op(0x0f, dst, src, 0, 0))
+    }
+    pub fn sub(&mut self, dst: Reg, src: Reg) -> &mut Asm {
+        self.raw(op(0x1f, dst, src, 0, 0))
+    }
+    pub fn or(&mut self, dst: Reg, src: Reg) -> &mut Asm {
+        self.raw(op(0x4f, dst, src, 0, 0))
+    }
+    pub fn load8(&mut self, dst: Reg, src: Reg, off: i16) -> &mut Asm {
+        self.raw(op(0x71, dst, src, off, 0))
+    }
+    pub fn store8(&mut self, dst: Reg, off: i16, src: Reg) -> &mut Asm {
+        self.raw(op(0x73, dst, src, off, 0))
+    }
+    pub fn store8_imm(&mut self, dst: Reg, off: i16, imm: i32) -> &mut Asm {
+        self.raw(op(0x72, dst, 0, off, imm))
     }
     pub fn load32(&mut self, dst: Reg, src: Reg, off: i16) -> &mut Asm {
         self.raw(op(0x61, dst, src, off, 0))
@@ -252,6 +287,10 @@ impl Asm {
                         Cond::Ne32(r, v) => op(0x56, r, 0, off, v),
                         Cond::Ne32R(a, b) => op(0x5e, a, b, off, 0),
                         Cond::GeR(a, b) => op(0x3d, a, b, off, 0),
+                        Cond::Gt(r, v) => op(0x25, r, 0, off, v),
+                        Cond::Ge(r, v) => op(0x35, r, 0, off, v),
+                        Cond::LtR(a, b) => op(0xad, a, b, off, 0),
+                        Cond::Slt(r, v) => op(0xc5, r, 0, off, v),
                     });
                 }
             }

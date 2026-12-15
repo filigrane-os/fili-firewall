@@ -346,7 +346,10 @@ fn watch_folders(fd: RawFd, r: &rules::Rules) -> Vec<(i32, String)> {
             out.push((wd, String::new()));
         }
     }
-    for path in r.apps.keys().chain(r.declared.keys()).map(String::as_str).chain(std::iter::once(root.as_str())) {
+    // resolv.conf: the name servers a "sites" rule may ask change with the network
+    let resolv = engine::resolv_path();
+    let extra = [root.as_str(), resolv.as_str()];
+    for path in r.apps.keys().chain(r.declared.keys()).map(String::as_str).chain(extra) {
         let p = Path::new(path);
         let (Some(dir), Some(name)) = (p.parent(), p.file_name()) else { continue };
         let Ok(c) = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()) else { continue };

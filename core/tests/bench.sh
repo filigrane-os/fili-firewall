@@ -32,7 +32,7 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 # Programs of their own: copies have their own inode, so a rule on a copy touches nothing else
-for name in none lan all; do cp /usr/bin/bash "$TMP/net-$name"; done
+for name in none lan all sites; do cp /usr/bin/bash "$TMP/net-$name"; done
 # A program the user owns (built or downloaded by them): "unverified"
 cp /usr/bin/bash "$TMP/own-bash" && chown "$USER_ID" "$TMP/own-bash"
 cp /usr/bin/bash "$TMP/once-bash"
@@ -49,6 +49,10 @@ allow = "lan"
 
 [apps."$TMP/net-all"]
 allow = "all"
+
+[apps."$TMP/net-sites"]
+allow = "sites"
+sites = ["one.one.one.one"]
 
 [apps."$TMP/py-none"]
 allow = "none"
@@ -113,6 +117,14 @@ if [ -n "$GATEWAY" ]; then
 fi
 # A child with a wider rule stays refused: the strictest verdict of the line wins
 expect refused "rule all under rule none" "$(run user "$TMP/net-none" -c "$TMP/net-all -c '$(tcp $WAN 443)'; true")"
+
+# Sites: only the addresses the resolver gave for one of its names (bash resolves /dev/tcp names itself, through getaddrinfo)
+expect allowed "sites, an allowed name" "$(run user "$TMP/net-sites" -c "$(tcp one.one.one.one 443)")"
+expect allowed "sites, an allowed name, in a child" "$(run user "$TMP/net-sites" -c "/usr/bin/bash -c '$(tcp one.one.one.one 443)'; true")"
+expect refused "sites, another name" "$(run user "$TMP/net-sites" -c "$(tcp dns.google 443)")"
+expect refused "sites, an address never resolved" "$(run user "$TMP/net-sites" -c "$(tcp 9.9.9.9 443)")"
+expect allowed "sites, loopback" "$(run user "$TMP/net-sites" -c "$(tcp 127.0.0.1 9)")"
+expect refused "sites, under rule none" "$(run user "$TMP/net-none" -c "$TMP/net-sites -c '$(tcp one.one.one.one 443)'; true")"
 
 # A package update: a new file takes the place of the old one; after refresh it is recognised again
 cp /usr/bin/bash "$TMP/net-none.new" && mv "$TMP/net-none.new" "$TMP/net-none"

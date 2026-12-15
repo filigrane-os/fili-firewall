@@ -16,6 +16,12 @@ pub const ROOT_CGROUP: &str = "/sys/fs/cgroup";
 pub const RULES_ENTRIES: u32 = rules::MAX_RULES as u32 * 2;
 pub const SEEN_ENTRIES: u32 = 4096;
 pub const EVENTS_SIZE: u32 = 64 * 1024;
+// Sites: names of the rules, addresses they resolved to (LRU: the oldest go first), name servers
+pub const NAMES_ENTRIES: u32 = 4096;
+pub const ADDRS_ENTRIES: u32 = 4096;
+pub const RESOLVERS_ENTRIES: u32 = 16;
+const PROG_CGROUP_SKB: u32 = 8;
+const INET_INGRESS: u32 = 0;
 
 const PROG_SOCK_ADDR: u32 = 18;
 const INET4_CONNECT: u32 = 10;
@@ -32,6 +38,34 @@ pub fn rules_pin() -> String {
 }
 pub fn events_pin() -> String {
     format!("{}/events", pin_dir())
+}
+fn pin(name: &str) -> String {
+    format!("{}/{name}", pin_dir())
+}
+// The name servers the programs of a "sites" rule may ask: those of resolv.conf, as 16-byte addresses
+pub fn resolv_path() -> String {
+    std::env::var("FILI_FIREWALL_RESOLV").unwrap_or_else(|_| "/etc/resolv.conf".into())
+}
+pub fn resolvers(text: &str) -> Vec<[u8; 16]> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let mut words = line.split_whitespace();
+        if words.next() != Some("nameserver") {
+            continue;
+        }
+        let Some(addr) = words.next() else { continue };
+        let addr = addr.split('%').next().unwrap_or(addr);
+        let ip = match addr.parse::<std::net::IpAddr>() {
+            Ok(std::net::IpAddr::V4(v4)) => v4.to_ipv6_mapped(),
+            Ok(std::net::IpAddr::V6(v6)) => v6,
+            Err(_) => continue,
+        };
+        if !out.contains(&ip.octets()) {
+            out.push(ip.octets());
+        }
+    }
+    out.truncate(RESOLVERS_ENTRIES as usize);
+    out
 }
 
 fn step<T>(what: &str, r: io::Result<T>) -> io::Result<T> {
@@ -129,8 +163,9 @@ fn fingerprint(fields: &btf::Fields) -> String {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for family in [4, 6] {
-        progs::program(family, fields, 0, 0, 0).hash(&mut h);
+        progs::program(family, fields, &progs::Maps::default()).hash(&mut h);
     }
+    progs::dns(&progs::Maps::default()).hash(&mut h);
     format!("{:016x}", h.finish())
 }
 
@@ -157,17 +192,40 @@ fn attach(cgroup: &str, fields: &btf::Fields) -> io::Result<()> {
     let events = step("events", bpf::map(bpf::RINGBUF, 0, 0, EVENTS_SIZE, "fw_events"))?;
     // The programs announced since boot (medium mode); held by the programs, no pin
     let seen = step("seen map", bpf::map(bpf::LRU_HASH, 16, 8, SEEN_ENTRIES, "fw_seen"))?;
+    let names =
+        step("names map", bpf::map_flags(bpf::HASH, progs::SCRATCH as u32, 4, NAMES_ENTRIES, bpf::NO_PREALLOC, "fw_names"))?;
+    let addrs = step("addrs map", bpf::map(bpf::LRU_HASH, 32, 8, ADDRS_ENTRIES, "fw_addrs"))?;
+    let resolvers = step("resolvers map", bpf::map(bpf::HASH, 16, 4, RESOLVERS_ENTRIES, "fw_resolvers"))?;
+    let dns = step("dns map", bpf::map_flags(bpf::SK_STORAGE, 4, 16, 0, bpf::NO_PREALLOC, "fw_dns"))?;
+    let scratch = step("scratch map", bpf::map(bpf::PERCPU_ARRAY, 4, progs::SCRATCH as u32, 1, "fw_scratch"))?;
+    let maps = progs::Maps {
+        rules: rules.as_raw_fd(),
+        events: events.as_raw_fd(),
+        seen: seen.as_raw_fd(),
+        names: names.as_raw_fd(),
+        addrs: addrs.as_raw_fd(),
+        resolvers: resolvers.as_raw_fd(),
+        dns: dns.as_raw_fd(),
+        scratch: scratch.as_raw_fd(),
+    };
     for (name, family, at) in [
         ("connect4", 4, INET4_CONNECT),
         ("connect6", 6, INET6_CONNECT),
         ("sendmsg4", 4, UDP4_SENDMSG),
         ("sendmsg6", 6, UDP6_SENDMSG),
     ] {
-        let code = progs::program(family, fields, rules.as_raw_fd(), events.as_raw_fd(), seen.as_raw_fd());
+        let code = progs::program(family, fields, &maps);
         let prog = bpf::load(name, PROG_SOCK_ADDR, at, &code)?;
         // The pin keeps the link, the link keeps the program; removing the pin detaches it
         let link = step(name, bpf::link(&prog, group.as_raw_fd(), at))?;
         step(name, bpf::pin(&link, &format!("{dir}/{name}")))?;
+    }
+    let prog = bpf::load("dns", PROG_CGROUP_SKB, INET_INGRESS, &progs::dns(&maps))?;
+    let link = step("dns", bpf::link(&prog, group.as_raw_fd(), INET_INGRESS))?;
+    step("dns", bpf::pin(&link, &format!("{dir}/dns")))?;
+    for (map, name) in [(&names, "names"), (&addrs, "addrs"), (&resolvers, "resolvers")] {
+        step(name, bpf::pin(map, &pin(name)))?;
+        fs::set_permissions(pin(name), fs::Permissions::from_mode(0o600))?;
     }
     step("rules map", bpf::pin(&rules, &rules_pin()))?;
     fs::set_permissions(rules_pin(), fs::Permissions::from_mode(0o600))?;
@@ -188,6 +246,7 @@ pub fn unload() -> io::Result<()> {
 }
 
 pub fn loaded() -> bool {
+    // What any version pinned: a refresh then reloads an older engine (sync_or_reload), whose pins may lack the newer ones
     ["connect4", "connect6", "sendmsg4", "sendmsg6", "rules", "events"]
         .iter()
         .all(|n| Path::new(&format!("{}/{n}", pin_dir())).exists())
@@ -202,6 +261,8 @@ fn rules_map() -> io::Result<OwnedFd> {
 pub fn sync(r: &rules::Rules) -> io::Result<Vec<String>> {
     let map = rules_map()?;
     let mut want: Vec<([u8; 16], [u8; 8])> = Vec::new();
+    // The names of the "sites" rules, under the key of the program that holds them
+    let mut sites: Vec<([u8; 16], &[String])> = Vec::new();
     let mut missing = Vec::new();
     // The programs without a rule: what the mode says
     let announce = if r.mode == rules::Mode::Medium { progs::ANNOUNCE } else { 0 };
@@ -226,6 +287,7 @@ pub fn sync(r: &rules::Rules) -> io::Result<Vec<String>> {
                 && running(&id)
             {
                 want.push((progs::key(id.dev, id.ino), progs::value(rule.allow.kernel(), id.generation.unwrap_or(progs::ANY))));
+                sites.push((progs::key(id.dev, id.ino), &rule.sites));
                 targets.push_str(&format!("{path}\t{old}\n"));
             }
         }
@@ -236,7 +298,8 @@ pub fn sync(r: &rules::Rules) -> io::Result<Vec<String>> {
     for (path, rule) in &r.apps {
         match ident::of(Path::new(path)) {
             Ok(id) => {
-                want.push((progs::key(id.dev, id.ino), progs::value(rule.allow.kernel(), id.generation.unwrap_or(progs::ANY))))
+                want.push((progs::key(id.dev, id.ino), progs::value(rule.allow.kernel(), id.generation.unwrap_or(progs::ANY))));
+                sites.push((progs::key(id.dev, id.ino), &rule.sites));
             }
             Err(_) => missing.push(path.clone()),
         }
@@ -286,11 +349,57 @@ pub fn sync(r: &rules::Rules) -> io::Result<Vec<String>> {
     for (k, v) in &want {
         bpf::update(&map, k, v)?;
     }
+    sync_sites(&sites)?;
     Ok(missing)
+}
+
+// The names of the "sites" rules and the name servers, in their maps. A name removed takes the addresses its program
+// was given with it (all of that program's: `addrs` does not say which name gave which), so a narrower list holds at once
+fn sync_sites(sites: &[([u8; 16], &[String])]) -> io::Result<()> {
+    let names = step("names map", bpf::get(&pin("names"), 0))?;
+    let addrs = step("addrs map", bpf::get(&pin("addrs"), 0))?;
+    let servers_map = step("resolvers map", bpf::get(&pin("resolvers"), 0))?;
+    let want: Vec<[u8; progs::SCRATCH]> =
+        sites.iter().flat_map(|(k, list)| list.iter().map(move |n| progs::name_key(k, n))).take(NAMES_ENTRIES as usize).collect();
+    let mut narrowed: Vec<Vec<u8>> = Vec::new();
+    for k in bpf::keys(&names, progs::SCRATCH)? {
+        if !want.iter().any(|w| w[..] == k[..]) {
+            bpf::delete(&names, &k)?;
+            narrowed.push(k[..16].to_vec());
+        }
+    }
+    for k in &want {
+        bpf::update(&names, k, &1u32.to_ne_bytes())?;
+    }
+    if !narrowed.is_empty() {
+        for k in bpf::keys(&addrs, 32)? {
+            if narrowed.iter().any(|p| p[..] == k[..16]) {
+                let _ = bpf::delete(&addrs, &k);
+            }
+        }
+    }
+    let servers = resolvers(&fs::read_to_string(resolv_path()).unwrap_or_default());
+    for k in bpf::keys(&servers_map, 16)? {
+        if !servers.iter().any(|s| s[..] == k[..]) {
+            bpf::delete(&servers_map, &k)?;
+        }
+    }
+    for s in &servers {
+        bpf::update(&servers_map, s, &1u32.to_ne_bytes())?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn name_servers_come_from_resolv_conf() {
+        let r = super::resolvers("# x\nnameserver 192.168.1.1\nnameserver fe80::1%wlan0\nsearch lan\nnameserver 192.168.1.1\n");
+        assert_eq!(r.len(), 2);
+        assert_eq!(r[0], std::net::Ipv4Addr::new(192, 168, 1, 1).to_ipv6_mapped().octets());
+        assert_eq!(r[1], "fe80::1".parse::<std::net::Ipv6Addr>().unwrap().octets());
+    }
+
     #[test]
     fn keys_and_values_have_the_size_of_the_map() {
         assert_eq!(crate::progs::key(1, 2).len(), 16);

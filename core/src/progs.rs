@@ -8,7 +8,10 @@
 //   - none of them has one: the mode decides, through the entry of key 0 (device 0, inode 0: never a file) that `sync`
 //     writes, its verdict then a flag. Light and medium allow, strict refuses; in medium the first connection of each
 //     program since boot is announced (one event with the verdict ALL; the map `seen` keeps who was announced);
-//   - the address: loopback is always allowed (local IPC needs it); with "local network only", the local ranges too.
+//   - the address: loopback is always allowed (local IPC needs it); with "local network only", the local ranges too;
+//     with "sites", the addresses its resolver gave for one of the names of its rule: the DNS answers to a socket that
+//     program opened to a resolver of /etc/resolv.conf are read on their way in (`dns`, the fifth program), and the
+//     addresses of an allowed name kept for a day in `addrs`, under the program that holds the rule.
 // Refused: the system call fails with EPERM, and one event goes to the ring buffer (who, which family and port; never the
 // address). Nothing is kept per process: the walk is redone at each connection, a few dozen reads of kernel memory.
 use crate::bpf::{Asm, Cond, FP, R0, R1, R2, R3, R4, R5, R6, R7, R8, R9};
@@ -20,14 +23,15 @@ pub const FIRST_USER: i32 = 1000;
 
 // Verdicts, the strictest is the largest
 pub const ALL: u32 = 1;
-pub const LAN: u32 = 2;
-pub const NONE: u32 = 3;
+pub const SITES: u32 = 2;
+pub const LAN: u32 = 3;
+pub const NONE: u32 = 4;
 // Not a verdict: the mark of an agent's session (Lia's fili-ai-session, fili-ai-daemon). What it runs without a rule is asked in medium
-pub const AGENT: u32 = 4;
+pub const AGENT: u32 = 5;
 // Added to a verdict stricter than ALL that only its own program obeys: what an application declares (declared.rs).
 // "None" declared by a viewer says it never connects, not that nothing it starts may (a browser opened by `xdg-open`,
 // another application); the user's own rules are inherited
-pub const OWN_ONLY: u32 = 4;
+pub const OWN_ONLY: u32 = 5;
 // Rule value: the verdict, then the generation of the file (or ANY when the file system has none we can read)
 pub const ANY: u32 = u32::MAX;
 // The entry of the mode, for the programs without a rule: its verdict, then ANNOUNCE or 0
@@ -49,6 +53,38 @@ pub fn value(verdict: u32, generation: u32) -> [u8; 8] {
     v[4..].copy_from_slice(&generation.to_ne_bytes());
     v
 }
+
+// The maps the programs use (descriptors; zeros to compare programs)
+#[derive(Clone, Copy, Default)]
+pub struct Maps {
+    pub rules: RawFd,
+    pub events: RawFd,
+    pub seen: RawFd,
+    pub names: RawFd,     // program key + name as DNS writes it (rules::wire) → 1: the sites of a rule
+    pub addrs: RawFd,     // program key + IPv6 address (IPv4 as ::ffff:a.b.c.d) → until when (ktime, ns), LRU
+    pub resolvers: RawFd, // IPv6 address → 1: the name servers of /etc/resolv.conf
+    pub dns: RawFd,       // socket storage: the program key of a "sites" rule, on its sockets to a resolver
+    pub scratch: RawFd,   // per-CPU array of one SCRATCH: the key of `names` being built
+}
+pub const SCRATCH: usize = 16 + crate::rules::WIRE;
+// Key of `addrs`: program key, then the address
+pub fn addr_key(program: &[u8; 16], addr: &[u8; 16]) -> [u8; 32] {
+    let mut k = [0u8; 32];
+    k[..16].copy_from_slice(program);
+    k[16..].copy_from_slice(addr);
+    k
+}
+pub fn name_key(program: &[u8; 16], name: &str) -> [u8; SCRATCH] {
+    let mut k = [0u8; SCRATCH];
+    k[..16].copy_from_slice(program);
+    k[16..].copy_from_slice(&crate::rules::wire(name));
+    k
+}
+// How long an address an allowed name resolved to stays allowed: 2^46 ns, about 19.5 hours (the TTL is not read)
+pub const ADDR_LIFE_SHIFT: i32 = 46;
+// Answers read in one DNS reply, labels walked in its question
+const ANSWERS: usize = 16;
+const LABELS: usize = 40;
 
 // What a refusal leaves in the ring buffer
 #[repr(C)]
@@ -93,6 +129,11 @@ const CURRENT_TASK: i32 = 35;
 const READ_KERNEL: i32 = 113;
 const RINGBUF_OUTPUT: i32 = 130;
 const UPDATE: i32 = 2;
+const KTIME: i32 = 5;
+const SKB_LOAD_BYTES: i32 = 26;
+const SK_FULLSOCK: i32 = 95;
+const SK_STORAGE_GET: i32 = 107;
+const F_CREATE: i32 = 1;
 
 // Stack
 const KEY: i16 = -16; // device at -16, inode at -8
@@ -102,11 +143,14 @@ const ACC: i16 = -36;
 const OWN: i16 = -40; // owner of the program file (level 0)
 const AGT: i16 = -44; // 1 when the chain goes through an agent's session
 const EVT: i16 = -96; // Event, 56 bytes
+const LOOK: i16 = -128; // key of `addrs`: the program holding a "sites" rule (16), the address (16)
 
 // struct bpf_sock_addr
 const USER_IP4: i16 = 4;
 const USER_IP6: i16 = 8;
 const USER_PORT: i16 = 24;
+const SOCK: i16 = 64;
+const DNS_PORT: i32 = 0x3500; // 53, network order read as a little-endian word
 
 // Copies `size` bytes of kernel memory at r`base` + `off` to the stack at `to` (zeroes when it cannot)
 fn read(a: &mut Asm, to: i16, size: i32, base: u8, off: u32) {
@@ -156,11 +200,15 @@ fn emit(a: &mut Asm, family: u32, events: RawFd) {
     a.map(R1, events).mov(R2, FP).add_imm(R2, EVT as i32).mov_imm(R3, EVENT as i32).mov_imm(R4, 0).call(RINGBUF_OUTPUT);
 }
 
-pub fn program(family: u32, f: &Fields, rules: RawFd, events: RawFd, seen: RawFd) -> Vec<u64> {
+pub fn program(family: u32, f: &Fields, m: &Maps) -> Vec<u64> {
+    let (rules, events, seen) = (m.rules, m.events, m.seen);
     let mut a = Asm::new();
     a.mov(R6, R1);
     for i in 0..7 {
         a.zero64(FP, EVT + 8 * i);
+    }
+    for i in 0..4 {
+        a.zero64(FP, LOOK + 8 * i);
     }
     a.call(CURRENT_UID).mov32(R0, R0).jump(Cond::Lt(R0, FIRST_USER), "allow");
     a.store32(FP, EVT + 4, R0);
@@ -207,7 +255,15 @@ pub fn program(family: u32, f: &Fields, rules: RawFd, events: RawFd, seen: RawFd
             a.jump(Cond::Always, &next);
         }
         a.label(&plain);
-        a.load32(R2, FP, ACC).jump(Cond::GeR(R2, R1), &next);
+        // Sites: the outermost rule's list holds for every program below it, so it is kept with the program that holds it
+        let other = format!("other{level}");
+        a.load32(R2, FP, ACC).jump(Cond::Ne32(R1, SITES as i32), &other);
+        a.jump(Cond::Gt(R2, SITES as i32), &next);
+        a.store32(FP, ACC, R1);
+        a.load64(R3, FP, KEY).store64(FP, LOOK, R3).load64(R3, FP, KEY + 8).store64(FP, LOOK + 8, R3);
+        a.jump(Cond::Always, &next);
+        a.label(&other);
+        a.jump(Cond::GeR(R2, R1), &next);
         a.store32(FP, ACC, R1);
         a.label(&next);
         if level + 1 < DEPTH {
@@ -240,8 +296,27 @@ pub fn program(family: u32, f: &Fields, rules: RawFd, events: RawFd, seen: RawFd
     a.store32_imm(FP, EVT + 8, ALL as i32);
     emit(&mut a, family, events);
     a.label("ruled");
-    a.load32(R1, FP, ACC).jump(Cond::Lt(R1, LAN as i32), "allow");
+    a.load32(R1, FP, ACC).jump(Cond::Lt(R1, SITES as i32), "allow");
     a.store32(FP, EVT + 8, R1);
+    a.jump(Cond::Ne32(R1, SITES as i32), "classify");
+    // Sites: the address, as `addrs` keeps it
+    if family == 4 {
+        a.zero64(FP, LOOK + 16).store32_imm(FP, LOOK + 24, 0xffff0000u32 as i32);
+        a.load32(R1, R6, USER_IP4).store32(FP, LOOK + 28, R1);
+    } else {
+        for i in 0..4 {
+            a.load32(R1, R6, USER_IP6 + 4 * i).store32(FP, LOOK + 16 + 4 * i, R1);
+        }
+    }
+    // DNS to a resolver (even on loopback): allowed, and the socket marked so that its answers are read (`dns`)
+    a.load32(R1, R6, USER_PORT).jump(Cond::Ne32(R1, DNS_PORT), "classify");
+    a.map(R1, m.resolvers).mov(R2, FP).add_imm(R2, (LOOK + 16) as i32).call(LOOKUP);
+    a.jump(Cond::Eq(R0, 0), "classify");
+    a.map(R1, m.dns).load64(R2, R6, SOCK).mov(R3, FP).add_imm(R3, LOOK as i32).mov_imm(R4, F_CREATE).call(SK_STORAGE_GET);
+    a.jump(Cond::Eq(R0, 0), "allow");
+    a.load64(R1, FP, LOOK).store64(R0, 0, R1).load64(R1, FP, LOOK + 8).store64(R0, 8, R1);
+    a.jump(Cond::Always, "allow");
+    a.label("classify");
     if family == 4 {
         a.load32(R2, R6, USER_IP4);
         classify4(&mut a);
@@ -253,11 +328,135 @@ pub fn program(family: u32, f: &Fields, rules: RawFd, events: RawFd, seen: RawFd
     }
     a.label("lan").load32(R1, FP, ACC).jump(Cond::Eq(R1, LAN as i32), "allow");
     a.label("wan");
+    // Sites: an address one of its names resolved to, not too long ago
+    a.load32(R1, FP, ACC).jump(Cond::Ne32(R1, SITES as i32), "refuse");
+    a.map(R1, m.addrs).mov(R2, FP).add_imm(R2, LOOK as i32).call(LOOKUP);
+    a.jump(Cond::Eq(R0, 0), "refuse");
+    a.load64(R7, R0, 0).call(KTIME).jump(Cond::LtR(R0, R7), "allow");
+    a.label("refuse");
     // Refused: one event, then EPERM
     emit(&mut a, family, events);
     a.mov_imm(R0, 0).exit();
     a.label("local");
     a.label("allow").mov_imm(R0, 1).exit();
+    a.finish()
+}
+
+// Ingress stack
+const D_ZERO: i16 = -8; // index 0 of `scratch`
+const D_PKT: i16 = -48; // 40 bytes of headers
+const D_LOOK: i16 = -80; // key of `addrs`
+const D_EXP: i16 = -88; // until when
+const D_RR: i16 = -104; // a resource record: name pointer, type, class, TTL, length (12)
+// struct __sk_buff
+const SKB_LEN: i16 = 0;
+const SKB_SK: i16 = 168;
+
+// The fifth program, on what comes in (cgroup_skb ingress, always lets it through): a DNS answer to a socket a "sites"
+// rule marked (connect, sendmsg), from one of the resolvers, whose question is a name of that rule: its A and AAAA
+// records go to `addrs`. Only names written whole are compared (lowercased, as DNS writes them); answers whose owner name
+// is not a compression pointer end the reading.
+pub fn dns(m: &Maps) -> Vec<u64> {
+    let mut a = Asm::new();
+    a.mov(R6, R1);
+    // A marked socket, else nothing to do (every other packet ends here)
+    a.load64(R1, R6, SKB_SK).jump(Cond::Eq(R1, 0), "out");
+    a.call(SK_FULLSOCK).jump(Cond::Eq(R0, 0), "out");
+    a.mov(R2, R0).map(R1, m.dns).mov_imm(R3, 0).mov_imm(R4, 0).call(SK_STORAGE_GET);
+    a.jump(Cond::Eq(R0, 0), "out");
+    a.load64(R1, R0, 0).store64(FP, D_LOOK, R1).load64(R1, R0, 8).store64(FP, D_LOOK + 8, R1);
+    // IP header: UDP, from a resolver
+    a.mov(R1, R6).mov_imm(R2, 0).mov(R3, FP).add_imm(R3, D_PKT as i32).mov_imm(R4, 40).call(SKB_LOAD_BYTES);
+    a.jump(Cond::Ne(R0, 0), "out");
+    a.load8(R1, FP, D_PKT).mov(R2, R1).rsh_imm(R2, 4);
+    a.jump(Cond::Eq(R2, 6), "ip6").jump(Cond::Ne(R2, 4), "out");
+    a.load8(R2, FP, D_PKT + 9).jump(Cond::Ne(R2, 17), "out");
+    a.and_imm(R1, 0x0f).lsh_imm(R1, 2).mov(R7, R1);
+    a.zero64(FP, D_LOOK + 16).store32_imm(FP, D_LOOK + 24, 0xffff0000u32 as i32);
+    a.load32(R1, FP, D_PKT + 12).store32(FP, D_LOOK + 28, R1);
+    a.jump(Cond::Always, "from");
+    a.label("ip6");
+    a.load8(R2, FP, D_PKT + 6).jump(Cond::Ne(R2, 17), "out");
+    a.mov_imm(R7, 40);
+    a.load64(R1, FP, D_PKT + 8).store64(FP, D_LOOK + 16, R1).load64(R1, FP, D_PKT + 16).store64(FP, D_LOOK + 24, R1);
+    a.label("from");
+    a.map(R1, m.resolvers).mov(R2, FP).add_imm(R2, (D_LOOK + 16) as i32).call(LOOKUP);
+    a.jump(Cond::Eq(R0, 0), "out");
+    // UDP header (8) and DNS header (12): from port 53, an answer without error to one question
+    a.mov(R1, R6).mov(R2, R7).mov(R3, FP).add_imm(R3, D_PKT as i32).mov_imm(R4, 20).call(SKB_LOAD_BYTES);
+    a.jump(Cond::Ne(R0, 0), "out");
+    a.load8(R1, FP, D_PKT).jump(Cond::Ne(R1, 0), "out");
+    a.load8(R1, FP, D_PKT + 1).jump(Cond::Ne(R1, 53), "out");
+    a.load8(R1, FP, D_PKT + 10).and_imm(R1, 0x80).jump(Cond::Eq(R1, 0), "out");
+    a.load8(R1, FP, D_PKT + 11).and_imm(R1, 0x0f).jump(Cond::Ne(R1, 0), "out");
+    a.load8(R1, FP, D_PKT + 12).jump(Cond::Ne(R1, 0), "out");
+    a.load8(R1, FP, D_PKT + 13).jump(Cond::Ne(R1, 1), "out");
+    a.load8(R8, FP, D_PKT + 14).lsh_imm(R8, 8).load8(R1, FP, D_PKT + 15).or(R8, R1);
+    a.add_imm(R7, 20);
+    // The question, copied to `scratch` after the program key
+    a.store32_imm(FP, D_ZERO, 0).map(R1, m.scratch).mov(R2, FP).add_imm(R2, D_ZERO as i32).call(LOOKUP);
+    a.jump(Cond::Eq(R0, 0), "out");
+    a.mov(R9, R0);
+    a.load64(R1, FP, D_LOOK).store64(R9, 0, R1).load64(R1, FP, D_LOOK + 8).store64(R9, 8, R1);
+    a.load32(R4, R6, SKB_LEN).sub(R4, R7).jump(Cond::Slt(R4, 1), "out");
+    a.jump(Cond::Lt(R4, crate::rules::WIRE as i32 + 1), "length");
+    a.mov_imm(R4, crate::rules::WIRE as i32);
+    a.label("length");
+    a.mov(R1, R6).mov(R2, R7).mov(R3, R9).add_imm(R3, 16).call(SKB_LOAD_BYTES);
+    a.jump(Cond::Ne(R0, 0), "out");
+    // Its end: labels of at most 63 bytes (no compression in a question), r2 = the index of the final zero
+    a.mov_imm(R2, 0);
+    for _ in 0..LABELS {
+        a.jump(Cond::Gt(R2, crate::rules::WIRE as i32 - 1), "out");
+        a.mov(R3, R9).add(R3, R2).load8(R4, R3, 16);
+        a.jump(Cond::Eq(R4, 0), "named").jump(Cond::Gt(R4, 63), "out");
+        a.add(R2, R4).add_imm(R2, 1);
+    }
+    a.jump(Cond::Always, "out");
+    a.label("named");
+    // Lowercased up to its end, zeros after: the key `sync` wrote
+    for i in 0..crate::rules::WIRE {
+        let at = 16 + i as i16;
+        let next = format!("lower{i}");
+        if i > 0 {
+            a.jump(Cond::Lt(R2, i as i32), &format!("zero{i}"));
+        }
+        a.load8(R3, R9, at).mov(R4, R3).add_imm(R4, -(b'A' as i32)).jump(Cond::Gt(R4, 25), &next);
+        a.add_imm(R3, 32).store8(R9, at, R3);
+        a.label(&next);
+    }
+    a.jump(Cond::Always, "lowered");
+    for i in 1..crate::rules::WIRE {
+        a.label(&format!("zero{i}")).store8_imm(R9, 16 + i as i16, 0);
+    }
+    a.label("lowered");
+    a.add(R7, R2).add_imm(R7, 5); // past the final zero, the type and the class: the answers
+    a.map(R1, m.names).mov(R2, R9).call(LOOKUP);
+    a.jump(Cond::Eq(R0, 0), "out");
+    a.call(KTIME).mov_imm(R1, 1).lsh_imm(R1, ADDR_LIFE_SHIFT).add(R0, R1).store64(FP, D_EXP, R0);
+    // The answers: r7 where the next one starts, r8 how many are left, r9 the length of its data
+    for k in 0..ANSWERS {
+        let (v4, v6, keep, skip) = (format!("a{k}"), format!("aaaa{k}"), format!("keep{k}"), format!("skip{k}"));
+        a.jump(Cond::Eq(R8, 0), "out").add_imm(R8, -1);
+        a.mov(R1, R6).mov(R2, R7).mov(R3, FP).add_imm(R3, D_RR as i32).mov_imm(R4, 12).call(SKB_LOAD_BYTES);
+        a.jump(Cond::Ne(R0, 0), "out");
+        a.load8(R1, FP, D_RR).and_imm(R1, 0xc0).jump(Cond::Ne(R1, 0xc0), "out");
+        a.load8(R9, FP, D_RR + 10).lsh_imm(R9, 8).load8(R1, FP, D_RR + 11).or(R9, R1);
+        a.load8(R1, FP, D_RR + 2).jump(Cond::Ne(R1, 0), &skip);
+        a.load8(R1, FP, D_RR + 3).jump(Cond::Eq(R1, 1), &v4).jump(Cond::Eq(R1, 28), &v6).jump(Cond::Always, &skip);
+        a.label(&v4).jump(Cond::Ne(R9, 4), &skip);
+        a.zero64(FP, D_LOOK + 16).store32_imm(FP, D_LOOK + 24, 0xffff0000u32 as i32);
+        a.mov(R1, R6).mov(R2, R7).add_imm(R2, 12).mov(R3, FP).add_imm(R3, (D_LOOK + 28) as i32).mov_imm(R4, 4);
+        a.call(SKB_LOAD_BYTES).jump(Cond::Ne(R0, 0), "out").jump(Cond::Always, &keep);
+        a.label(&v6).jump(Cond::Ne(R9, 16), &skip);
+        a.mov(R1, R6).mov(R2, R7).add_imm(R2, 12).mov(R3, FP).add_imm(R3, (D_LOOK + 16) as i32).mov_imm(R4, 16);
+        a.call(SKB_LOAD_BYTES).jump(Cond::Ne(R0, 0), "out");
+        a.label(&keep);
+        a.map(R1, m.addrs).mov(R2, FP).add_imm(R2, D_LOOK as i32).mov(R3, FP).add_imm(R3, D_EXP as i32).mov_imm(R4, 0);
+        a.call(UPDATE);
+        a.label(&skip).add_imm(R7, 12).add(R7, R9);
+    }
+    a.label("out").mov_imm(R0, 1).exit();
     a.finish()
 }
 
@@ -386,11 +585,222 @@ mod tests {
             i_uid: 10,
             s_dev: 9,
         };
+        let m = Maps { rules: 3, events: 4, seen: 5, names: 6, addrs: 7, resolvers: 8, dns: 9, scratch: 10 };
         for family in [4, 6] {
-            let code = program(family, &f, 3, 4, 5);
+            let code = program(family, &f, &m);
             assert!(code.len() < 4096, "{}", code.len());
             assert_eq!(*code.last().unwrap(), 0x95);
         }
+        assert_eq!(*dns(&m).last().unwrap(), 0x95);
         assert_eq!(EVENT, 56);
+    }
+
+    // The DNS program on a packet: a small machine with the stack, the scratch value, the socket storage and the maps
+    // as regions of memory (a pointer is region << 32 | offset)
+    const STACK: u64 = 1 << 32;
+    const SCR: u64 = 2 << 32;
+    const STORE: u64 = 3 << 32;
+    const VALUE: u64 = 4 << 32;
+    const MAPS: Maps = Maps { rules: 0, events: 0, seen: 0, names: 21, addrs: 22, resolvers: 23, dns: 24, scratch: 25 };
+
+    struct Machine {
+        stack: Vec<u8>,
+        scratch: Vec<u8>,
+        store: Option<[u8; 16]>,
+        packet: Vec<u8>,
+        names: Vec<Vec<u8>>,
+        resolvers: Vec<[u8; 16]>,
+        added: Vec<([u8; 32], u64)>,
+    }
+
+    impl Machine {
+        fn mem(&mut self, p: u64, n: usize) -> &mut [u8] {
+            let at = (p & 0xffff_ffff) as usize;
+            let region = match p >> 32 {
+                1 => &mut self.stack,
+                2 => &mut self.scratch,
+                3 => self.store.as_mut().unwrap().as_mut_slice(),
+                4 => return &mut self.stack[..0],
+                r => panic!("no region {r}"),
+            };
+            &mut region[at..at + n]
+        }
+        fn run(&mut self, code: &[u64]) -> u64 {
+            let mut r = [0u64; 11];
+            r[10] = STACK + 512;
+            let mut pc = 0usize;
+            loop {
+                let c = code[pc];
+                let (opc, dst, src) = (c as u8, (c >> 8 & 0xf) as usize, (c >> 12 & 0xf) as usize);
+                let off = (c >> 16) as u16 as i16 as i64;
+                let imm = (c >> 32) as u32 as i32 as i64 as u64;
+                pc += 1;
+                let addr = |base: u64| base.wrapping_add(off as u64);
+                let mut cond = |taken: bool| {
+                    if taken {
+                        pc = (pc as i64 + off) as usize
+                    }
+                };
+                match opc {
+                    0xb7 => r[dst] = imm,
+                    0xbf => r[dst] = r[src],
+                    0x07 => r[dst] = r[dst].wrapping_add(imm),
+                    0x0f => r[dst] = r[dst].wrapping_add(r[src]),
+                    0x1f => r[dst] = r[dst].wrapping_sub(r[src]),
+                    0x4f => r[dst] |= r[src],
+                    0x57 => r[dst] &= imm,
+                    0x67 => r[dst] <<= imm,
+                    0x77 => r[dst] >>= imm,
+                    0x18 => {
+                        r[dst] = imm;
+                        pc += 1
+                    }
+                    0x61 | 0x71 | 0x79 if src == 6 => {
+                        r[dst] = match off {
+                            0 => self.packet.len() as u64,
+                            168 => 0x77,
+                            _ => panic!("context field {off}"),
+                        }
+                    }
+                    0x71 => r[dst] = self.mem(addr(r[src]), 1)[0] as u64,
+                    0x61 => r[dst] = u32::from_le_bytes(self.mem(addr(r[src]), 4).try_into().unwrap()) as u64,
+                    0x79 => r[dst] = u64::from_le_bytes(self.mem(addr(r[src]), 8).try_into().unwrap()),
+                    0x73 => self.mem(addr(r[dst]), 1)[0] = r[src] as u8,
+                    0x63 => self.mem(addr(r[dst]), 4).copy_from_slice(&(r[src] as u32).to_le_bytes()),
+                    0x7b => self.mem(addr(r[dst]), 8).copy_from_slice(&r[src].to_le_bytes()),
+                    0x72 => self.mem(addr(r[dst]), 1)[0] = imm as u8,
+                    0x62 => self.mem(addr(r[dst]), 4).copy_from_slice(&(imm as u32).to_le_bytes()),
+                    0x7a => self.mem(addr(r[dst]), 8).copy_from_slice(&imm.to_le_bytes()),
+                    0x05 => cond(true),
+                    0x15 => cond(r[dst] == imm),
+                    0x55 => cond(r[dst] != imm),
+                    0xa5 => cond(r[dst] < imm),
+                    0x25 => cond(r[dst] > imm),
+                    0xc5 => cond((r[dst] as i64) < imm as i64),
+                    0x85 => {
+                        r[0] = self.call(imm as i32, &r);
+                    }
+                    0x95 => return r[0],
+                    _ => panic!("instruction {opc:#x} at {}", pc - 1),
+                }
+            }
+        }
+        fn call(&mut self, helper: i32, r: &[u64; 11]) -> u64 {
+            match helper {
+                SK_FULLSOCK => r[1],
+                SK_STORAGE_GET => {
+                    assert_eq!(r[1], MAPS.dns as u64);
+                    if self.store.is_some() { STORE } else { 0 }
+                }
+                SKB_LOAD_BYTES => {
+                    let (from, n) = (r[2] as usize, r[4] as usize);
+                    if from + n > self.packet.len() {
+                        return (-14i64) as u64;
+                    }
+                    let bytes = self.packet[from..from + n].to_vec();
+                    self.mem(r[3], n).copy_from_slice(&bytes);
+                    0
+                }
+                LOOKUP => {
+                    let map = r[1] as i32;
+                    if map == MAPS.scratch {
+                        return SCR;
+                    }
+                    let n = if map == MAPS.names { SCRATCH } else { 16 };
+                    let key = self.mem(r[2], n).to_vec();
+                    let found = if map == MAPS.names {
+                        self.names.contains(&key)
+                    } else {
+                        assert_eq!(map, MAPS.resolvers);
+                        self.resolvers.iter().any(|x| x[..] == key[..])
+                    };
+                    if found { VALUE } else { 0 }
+                }
+                KTIME => 1000,
+                UPDATE => {
+                    assert_eq!(r[1] as i32, MAPS.addrs);
+                    let key: [u8; 32] = self.mem(r[2], 32).try_into().unwrap();
+                    let until = u64::from_le_bytes(self.mem(r[3], 8).try_into().unwrap());
+                    self.added.push((key, until));
+                    0
+                }
+                h => panic!("helper {h}"),
+            }
+        }
+    }
+
+    fn mapped(a: [u8; 4]) -> [u8; 16] {
+        std::net::Ipv4Addr::from(a).to_ipv6_mapped().octets()
+    }
+
+    // An answer of the resolver 192.168.1.1 for `name`: a CNAME, then two A records and one AAAA
+    fn reply(name: &str, from: [u8; 4]) -> Vec<u8> {
+        let mut dns = vec![0x12, 0x34, 0x81, 0x80, 0, 1, 0, 4, 0, 0, 0, 0];
+        for l in name.split('.') {
+            dns.push(l.len() as u8);
+            dns.extend_from_slice(l.as_bytes());
+        }
+        dns.extend_from_slice(&[0, 0, 1, 0, 1]);
+        dns.extend_from_slice(&[0xc0, 12, 0, 5, 0, 1, 0, 0, 0, 60, 0, 2, 0xc0, 12]);
+        for ip in [[1, 1, 1, 1], [1, 0, 0, 1]] {
+            dns.extend_from_slice(&[0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4]);
+            dns.extend_from_slice(&ip);
+        }
+        dns.extend_from_slice(&[0xc0, 12, 0, 28, 0, 1, 0, 0, 0, 60, 0, 16]);
+        dns.extend_from_slice(&[0x26, 0x06, 0x47, 0, 0x47, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x11, 0x11]);
+        let mut p = vec![0x45, 0, 0, 0, 0, 0, 0, 0, 64, 17, 0, 0];
+        p.extend_from_slice(&from);
+        p.extend_from_slice(&[192, 168, 1, 20]);
+        p.extend_from_slice(&[0, 53, 0xc0, 0x01, 0, 0, 0, 0]);
+        p.extend_from_slice(&dns);
+        p
+    }
+
+    fn machine(packet: Vec<u8>) -> Machine {
+        let program = key(7, 42);
+        Machine {
+            stack: vec![0; 512],
+            scratch: vec![0xaa; SCRATCH],
+            store: Some(program),
+            packet,
+            names: vec![name_key(&program, "one.one.one.one").to_vec()],
+            resolvers: vec![mapped([192, 168, 1, 1])],
+            added: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_answer_for_an_allowed_name_allows_its_addresses() {
+        let mut m = machine(reply("One.ONE.one.one", [192, 168, 1, 1]));
+        assert_eq!(m.run(&dns(&MAPS)), 1);
+        let program = key(7, 42);
+        let got: Vec<[u8; 32]> = m.added.iter().map(|(k, _)| *k).collect();
+        let aaaa: [u8; 16] = "2606:4700:4700::1111".parse::<std::net::Ipv6Addr>().unwrap().octets();
+        assert_eq!(
+            got,
+            vec![addr_key(&program, &mapped([1, 1, 1, 1])), addr_key(&program, &mapped([1, 0, 0, 1])), addr_key(&program, &aaaa)]
+        );
+        assert!(m.added.iter().all(|(_, until)| *until == 1000 + (1 << ADDR_LIFE_SHIFT)));
+    }
+
+    #[test]
+    fn other_names_sockets_and_servers_allow_nothing() {
+        for (mut m, why) in [
+            (machine(reply("dns.google", [192, 168, 1, 1])), "another name"),
+            (machine(reply("one.one.one.one.evil.example", [192, 168, 1, 1])), "a longer name"),
+            (machine(reply("one.one.one.one", [192, 168, 1, 66])), "not a resolver"),
+        ] {
+            assert_eq!(m.run(&dns(&MAPS)), 1);
+            assert!(m.added.is_empty(), "{why}");
+        }
+        let mut m = machine(reply("one.one.one.one", [192, 168, 1, 1]));
+        m.store = None;
+        m.run(&dns(&MAPS));
+        assert!(m.added.is_empty(), "a socket no rule marked");
+        let mut short = reply("one.one.one.one", [192, 168, 1, 1]);
+        short.truncate(60);
+        let mut m = machine(short);
+        m.run(&dns(&MAPS));
+        assert!(m.added.is_empty(), "a cut packet");
     }
 }

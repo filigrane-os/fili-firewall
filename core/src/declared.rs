@@ -46,7 +46,11 @@ pub fn parse(name: &str, text: &str) -> Result<Declaration, String> {
         let value = rules::value(value).map_err(at)?;
         match key.trim() {
             "allow" => {
-                allow = Some(Verdict::parse(&value).ok_or_else(|| at(format!("allow must be all, lan or none, not {value}")))?)
+                allow = Some(
+                    Verdict::parse(&value)
+                        .filter(|v| *v != Verdict::Sites)
+                        .ok_or_else(|| at(format!("allow must be all, lan or none, not {value}")))?,
+                )
             }
             "why" | "why_fr" => {
                 if value.chars().count() > MAX_WHY || value.contains('\n') {
@@ -106,7 +110,13 @@ pub fn load_from(dir: &Path, french: bool) -> BTreeMap<String, Rule> {
             continue;
         }
         let note = if french && !d.why_fr.is_empty() { d.why_fr } else { d.why };
-        out.entry(d.program).or_insert(Rule { allow: d.allow, note, origin: "package".into(), date: String::new() });
+        out.entry(d.program).or_insert(Rule {
+            allow: d.allow,
+            sites: Vec::new(),
+            note,
+            origin: "package".into(),
+            date: String::new(),
+        });
     }
     out
 }

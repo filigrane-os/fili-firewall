@@ -213,5 +213,7 @@
   "It has no rule, and strict mode refuses the programs without one. Douane cannot tell which program it is, so it cannot ask.": "Il n’a pas de règle, et le mode strict refuse les programmes sans règle. Douane ne sait pas de quel programme il s’agit, il ne peut donc pas demander.",
   "declared by the application": "déclarée par l’application",
   "{}: its application declares this rule; give it one of yours to change it": "{} : cette règle est déclarée par son application ; donnez-lui la vôtre pour la changer",
-  "Declared by the application. A choice of yours replaces it.": "Déclarée par l’application. Votre choix la remplace."
+  "Declared by the application. A choice of yours replaces it.": "Déclarée par l’application. Votre choix la remplace.",
+  "allow must be all, sites, lan or none": "allow doit valoir all, sites, lan ou none",
+  "sites needs at least one --site NAME, and --site only goes with sites": "sites demande au moins un --site NOM, et --site ne va qu’avec sites"
 }
