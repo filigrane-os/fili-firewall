@@ -344,6 +344,13 @@ fn refresh_by_root() {
     let _ = crate::root::run_root(&["refresh"], None);
 }
 
+const RECHECK: Duration = Duration::from_secs(10);
+
+fn pin_inode() -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata(engine::events_pin()).ok().map(|m| m.ino())
+}
+
 pub fn run() -> io::Result<()> {
     let mut ring = loop {
         match Ring::open() {
@@ -371,8 +378,29 @@ pub fn run() -> io::Result<()> {
     let counts_path = state_dir().join("refusals.tsv");
     let mut pending: Option<Instant> = None;
     let mut events = [libc::epoll_event { events: 0, u64: 0 }; 4];
+    // The engine may be reloaded (a new version): its ring buffer is then a new one, pinned in place of the old
+    let mut ring_pin = pin_inode();
+    let mut checked = Instant::now();
     loop {
-        let timeout = pending.map_or(-1, |t| 2000i32.saturating_sub(t.elapsed().as_millis() as i32).max(0));
+        if checked.elapsed() >= RECHECK {
+            checked = Instant::now();
+            let now = pin_inode();
+            if now.is_some()
+                && now != ring_pin
+                && let Ok(new) = Ring::open()
+            {
+                let mut ev = libc::epoll_event { events: libc::EPOLLIN as u32, u64: 0 };
+                // SAFETY: valid descriptors; the old one is removed before it is closed
+                unsafe {
+                    libc::epoll_ctl(ep, libc::EPOLL_CTL_DEL, ring.fd.as_raw_fd(), std::ptr::null_mut());
+                    libc::epoll_ctl(ep, libc::EPOLL_CTL_ADD, new.fd.as_raw_fd(), &mut ev);
+                }
+                ring = new;
+                ring_pin = now;
+            }
+        }
+        let wait = pending.map_or(RECHECK.as_millis() as i32, |t| 2000i32.saturating_sub(t.elapsed().as_millis() as i32).max(0));
+        let timeout = wait.min(RECHECK.saturating_sub(checked.elapsed()).as_millis() as i32);
         // SAFETY: the buffer holds 4 events
         let n = unsafe { libc::epoll_wait(ep, events.as_mut_ptr(), 4, timeout) };
         if n < 0 {
