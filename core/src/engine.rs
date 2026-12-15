@@ -237,9 +237,14 @@ pub fn sync(r: &rules::Rules) -> io::Result<Vec<String>> {
             Err(_) => missing.push(path.clone()),
         }
     }
-    // What the applications declare, for the programs the user gave no rule (found only: nothing is kept for later)
+    // What the applications declare, for the programs the user gave no rule (found only: nothing is kept for later). The
+    // same file may be named twice (/usr/sbin is a link to /usr/bin, `facteur` to `fili-mail`): a key the user's rules
+    // already hold is theirs, whatever path names it
+    let users: Vec<[u8; 16]> = want.iter().map(|(k, _)| *k).collect();
     for (path, rule) in r.declared.iter().filter(|(p, _)| !r.apps.contains_key(*p)) {
-        if let Ok(id) = ident::of(Path::new(path)) {
+        if let Ok(id) = ident::of(Path::new(path))
+            && !users.contains(&progs::key(id.dev, id.ino))
+        {
             want.push((progs::key(id.dev, id.ino), progs::value(rule.allow.kernel(), id.generation.unwrap_or(progs::ANY))));
         }
     }

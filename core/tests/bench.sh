@@ -122,7 +122,10 @@ expect refused "after an update and refresh" "$(run user "$TMP/net-none" -c "$(t
 # Declared by the application: applied below the user's rules
 if [ -n "$SOCAT" ]; then
 	expect refused "declared none (socat)" "$(run user "$SOCAT" -u /dev/null TCP:$WAN:443,connect-timeout=3)"
-	printf '\n[apps."%s"]\nallow = "all"\n' "$SOCAT" >> "$TMP/rules.toml"
+	# The user's rule names socat by another path when /usr/sbin is a link to /usr/bin: the same file, their rule wins
+	USER_SOCAT=$SOCAT
+	[ -L /usr/sbin ] && USER_SOCAT=/usr/sbin/socat
+	printf '\n[apps."%s"]\nallow = "all"\n' "$USER_SOCAT" >> "$TMP/rules.toml"
 	"$ENGINE" refresh
 	expect allowed "declared none, user rule all" "$(run user "$SOCAT" -u /dev/null TCP:$WAN:443,connect-timeout=3)"
 	sed -i '/^\[apps\."[^"]*socat"\]/,+1d' "$TMP/rules.toml"
