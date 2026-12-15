@@ -143,8 +143,32 @@ fn end(rest: &str) -> Result<(), String> {
     if rest.is_empty() || rest.starts_with('#') { Ok(()) } else { Err(format!("unexpected text: {rest}")) }
 }
 
+// The sections of the window in the same file (its theme and its settings, as every fili-* application keeps them in
+// ~/.config/filigrane/<app>.toml): not rules, skipped here and kept as they are when the rules are written again
+fn window_section(line: &str) -> bool {
+    ["[theme]", "[theme.", "[window]"].iter().any(|s| line.starts_with(s))
+}
+
+/// The window's sections of a rules file, verbatim ("" when none)
+pub fn window_sections(text: &str) -> String {
+    let mut out = String::new();
+    let mut inside = false;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.starts_with('[') {
+            inside = window_section(line);
+        }
+        if inside {
+            out.push_str(raw);
+            out.push('\n');
+        }
+    }
+    out
+}
+
 pub fn parse(text: &str) -> Result<Rules, String> {
     let mut rules = Rules::default();
+    let mut skipping = false;
     let mut current: Option<(String, Option<Verdict>, String, String, String)> = None;
     let close = |rules: &mut Rules, cur: Option<(String, Option<Verdict>, String, String, String)>| -> Result<(), String> {
         if let Some((path, allow, note, origin, date)) = cur {
@@ -158,6 +182,15 @@ pub fn parse(text: &str) -> Result<Rules, String> {
         let at = |e: String| format!("line {}: {e}", n + 1);
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') {
+            skipping = window_section(line);
+            if skipping {
+                close(&mut rules, current.take())?;
+                continue;
+            }
+        } else if skipping {
             continue;
         }
         if let Some(head) = line.strip_prefix("[apps.") {
@@ -323,6 +356,19 @@ origin = "asked"
         assert_eq!(r.apps["/home/u/.local/bin/tool"].origin, "asked");
         assert_eq!(parse(&write(&r)).unwrap(), r);
         assert_eq!(parse("").unwrap(), Rules::default());
+    }
+
+    #[test]
+    fn the_window_sections_are_skipped_and_kept() {
+        let text = "mode = \"light\"\n[theme]\naccent = \"blue\"\n[apps.\"/usr/bin/a\"]\nallow = \"none\"\n[theme.dark]\nbackground = \"#000\"\n[window]\nheader = \"off\"\n";
+        let r = parse(text).unwrap();
+        assert_eq!(r.apps.len(), 1);
+        assert_eq!(r.apps["/usr/bin/a"].allow, Verdict::None);
+        let own = window_sections(text);
+        assert_eq!(own, "[theme]\naccent = \"blue\"\n[theme.dark]\nbackground = \"#000\"\n[window]\nheader = \"off\"\n");
+        // Written again with them, read the same
+        assert_eq!(parse(&format!("{}\n{own}", write(&r))).unwrap(), r);
+        assert!(parse("[themes]\n").is_err(), "only the window's own sections");
     }
 
     #[test]

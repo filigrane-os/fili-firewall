@@ -19,6 +19,11 @@ fili-firewall-engine refusals
 fili-firewall-engine status
 ```
 
+The window (`fili-firewall-window`, `douane`, Douane in the launcher) shows the same: Programs (the rules: where each
+program may go, its note, its refusals of the last 14 days), Refused (the programs refused in the last 30 days, to give
+them a rule or change it), and Incoming > Ports (the services and ports of the firewall of Filigrane). New rule: Ctrl+N or
+`+`, from an application of the launcher, a program running now or a typed path. The menu lives in the fili-bar.
+
 The rules of the user live in `~/.config/filigrane/fili-firewall.toml`, the copy the kernel enforces in
 `/etc/filigrane/fili-firewall.toml` (written by root only). `fili-firewall-engine watch`, started at login, notifies refusals
 and keeps rules valid across package updates.
@@ -26,8 +31,9 @@ and keeps rules valid across package updates.
 ## Build and test
 
 ```
-make            # release binary
-make check      # formatting and unit tests (the kernel is not touched)
+make            # release programs (the engine and the window)
+make check      # formatting, unit tests (the kernel is not touched), translations, bar menu, ctl catalog
+make dev run    # quick build, then the window with the QML read from the sources
 sudo make bench # the engine in the real kernel, attached to a test cgroup only
 ```
 

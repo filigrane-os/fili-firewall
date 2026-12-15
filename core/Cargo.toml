@@ -1,0 +1,16 @@
+[package]
+name = "fili-firewall-core"
+version = "0.1.0"
+edition = "2024"
+description = "Douane (fili-firewall): the engine in the kernel, the rules and the refusals, without Qt"
+license = "GPL-3.0-or-later"
+
+[lib]
+name = "fili_firewall"
+
+[[bin]]
+name = "fili-firewall-engine"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2.191"

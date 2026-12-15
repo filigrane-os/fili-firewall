@@ -1,0 +1,121 @@
+{
+  "v": 1,
+  "app_id": "fili-firewall",
+  "name": "Douane",
+  "program": "fili-firewall",
+  "ctl": "fili-firewall ctl --pid %pid",
+  "commands": [
+    {
+      "verb": "action",
+      "args": "NAME [ARG]",
+      "summary": "Run a command of the window (the same names as its menu)",
+      "reads": false
+    },
+    {
+      "verb": "state",
+      "summary": "JSON of the state of the window",
+      "reads": true
+    },
+    {
+      "verb": "actions",
+      "summary": "JSON list of the action names",
+      "reads": true
+    }
+  ],
+  "actions": [
+    {
+      "name": "about",
+      "label": "About Douane"
+    },
+    {
+      "name": "programs",
+      "label": "Programs",
+      "keys": "Ctrl+1"
+    },
+    {
+      "name": "refused",
+      "label": "Refused",
+      "keys": "Ctrl+2"
+    },
+    {
+      "name": "ports",
+      "label": "Ports",
+      "keys": "Ctrl+3"
+    },
+    {
+      "name": "new-rule",
+      "label": "New Rule…",
+      "keys": "Ctrl+N",
+      "args": "[PATH]"
+    },
+    {
+      "name": "edit-rule",
+      "label": "Change Where It May Go"
+    },
+    {
+      "name": "delete-rule",
+      "label": "Delete the Rule…",
+      "keys": "Delete"
+    },
+    {
+      "name": "open-port",
+      "label": "Open a Port…"
+    },
+    {
+      "name": "modes",
+      "label": "How Much Should Douane Ask?…"
+    },
+    {
+      "name": "settings",
+      "label": "Settings…"
+    },
+    {
+      "name": "refresh",
+      "label": "Read Again",
+      "keys": "Ctrl+R"
+    },
+    {
+      "name": "close-details",
+      "label": "Close the Details",
+      "keys": "Escape"
+    },
+    {
+      "name": "toggle-sidebar",
+      "label": "Show Sidebar",
+      "keys": "Ctrl+B"
+    },
+    {
+      "name": "toggle-header",
+      "label": "Show Header"
+    },
+    {
+      "name": "toggle-footer",
+      "label": "Show Status Bar"
+    },
+    {
+      "name": "attention"
+    },
+    {
+      "name": "attention-clear"
+    },
+    {
+      "name": "debug",
+      "label": "Debug Logs",
+      "keys": "Ctrl+Shift+L"
+    },
+    {
+      "name": "toggle-window-buttons",
+      "label": "Show Window Buttons"
+    },
+    {
+      "name": "window-actions",
+      "label": "Window Actions…",
+      "keys": "Ctrl+Shift+W"
+    },
+    {
+      "name": "close",
+      "label": "Close Window",
+      "keys": "Ctrl+W"
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Douane
+GenericName=Outgoing firewall
+GenericName[fr]=Pare-feu sortant
+Comment=What each program may send to the network: everywhere, the local network only, or nothing
+Comment[fr]=Ce que chaque programme peut envoyer sur le réseau : partout, le réseau local seulement, ou rien
+Exec=fili-firewall-window
+Icon=fili-firewall
+Keywords=firewall;network;outgoing;block;internet;privacy;douane;pare-feu;réseau;bloquer;sortant;vie privée;
+Categories=System;Network;Security;
+Terminal=false
+StartupWMClass=fili-firewall

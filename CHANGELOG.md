@@ -9,3 +9,6 @@
 - `fili-firewall-engine rule add|set|rm|list`, `mode`, `refusals`, `status`; refusing more needs no password, allowing
   more asks an administrator (polkit).
 - `watch`: a notification when a program is refused, counts per day, rules kept after a package update.
+- The window, Douane: Programs (rules with their verdict, note, origin and refusals of the last 14 days; change, add,
+  delete), Refused (the last 30 days), Incoming > Ports (services and open ports of the firewall of Filigrane), the three
+  modes at the first launch and from the status bar. Its menu lives in the fili-bar (`fili-firewall ctl`), Lia has a brief.

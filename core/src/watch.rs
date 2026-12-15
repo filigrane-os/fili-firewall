@@ -208,13 +208,13 @@ const IN_CREATE: u32 = 0x100;
 const IN_ATTRIB: u32 = 0x4;
 
 fn root_rules() -> rules::Rules {
-    fs::read_to_string(crate::root_rules_path()).ok().and_then(|t| rules::parse(&t).ok()).unwrap_or_default()
+    fs::read_to_string(crate::root::root_rules_path()).ok().and_then(|t| rules::parse(&t).ok()).unwrap_or_default()
 }
 
 // (descriptor of the watch, file name) of every program with a rule, plus the rules file of root itself
 fn watch_folders(fd: RawFd, r: &rules::Rules) -> Vec<(i32, String)> {
     let mut out = Vec::new();
-    let root = crate::root_rules_path();
+    let root = crate::root::root_rules_path();
     for path in r.apps.keys().map(String::as_str).chain(std::iter::once(root.as_str())) {
         let p = Path::new(path);
         let (Some(dir), Some(name)) = (p.parent(), p.file_name()) else { continue };
@@ -229,7 +229,7 @@ fn watch_folders(fd: RawFd, r: &rules::Rules) -> Vec<(i32, String)> {
 }
 
 fn refresh_by_root() {
-    let _ = crate::run_root(&["refresh"], None);
+    let _ = crate::root::run_root(&["refresh"], None);
 }
 
 pub fn run() -> io::Result<()> {

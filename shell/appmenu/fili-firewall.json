@@ -1,0 +1,123 @@
+{
+ "name": "Douane",
+ "app": [
+  {
+   "label": "About Douane",
+   "exec": "fili-firewall ctl --pid %pid action about"
+  },
+  {
+   "sep": true
+  },
+  {
+   "label": "Settings…",
+   "exec": "fili-firewall ctl --pid %pid action settings"
+  },
+  {
+   "label": "How Much Should Douane Ask?…",
+   "exec": "fili-firewall ctl --pid %pid action modes"
+  }
+ ],
+ "window": [
+  {
+   "label": "Window Actions…",
+   "exec": "fili-firewall ctl --pid %pid action window-actions",
+   "keys": "Ctrl+Shift+W"
+  },
+  {
+   "label": "Show Window Buttons",
+   "exec": "fili-firewall ctl --pid %pid action toggle-window-buttons"
+  },
+  {
+   "label": "Show Header",
+   "exec": "fili-firewall ctl --pid %pid action toggle-header"
+  },
+  {
+   "label": "Show Status Bar",
+   "exec": "fili-firewall ctl --pid %pid action toggle-footer"
+  }
+ ],
+ "menus": [
+  {
+   "label": "File",
+   "children": [
+    {
+     "label": "New Rule…",
+     "exec": "fili-firewall ctl --pid %pid action new-rule",
+     "keys": "Ctrl+N"
+    },
+    {
+     "label": "Open a Port…",
+     "exec": "fili-firewall ctl --pid %pid action open-port"
+    },
+    {
+     "sep": true
+    },
+    {
+     "label": "Close Window",
+     "exec": "fili-firewall ctl --pid %pid action close",
+     "keys": "Ctrl+W"
+    }
+   ]
+  },
+  {
+   "label": "Rule",
+   "children": [
+    {
+     "label": "Change Where It May Go",
+     "exec": "fili-firewall ctl --pid %pid action edit-rule"
+    },
+    {
+     "label": "Delete the Rule…",
+     "exec": "fili-firewall ctl --pid %pid action delete-rule",
+     "keys": "Delete"
+    }
+   ]
+  },
+  {
+   "label": "View",
+   "children": [
+    {
+     "label": "Programs",
+     "exec": "fili-firewall ctl --pid %pid action programs",
+     "keys": "Ctrl+1"
+    },
+    {
+     "label": "Refused",
+     "exec": "fili-firewall ctl --pid %pid action refused",
+     "keys": "Ctrl+2"
+    },
+    {
+     "label": "Ports",
+     "exec": "fili-firewall ctl --pid %pid action ports",
+     "keys": "Ctrl+3"
+    },
+    {
+     "sep": true
+    },
+    {
+     "label": "Read Again",
+     "exec": "fili-firewall ctl --pid %pid action refresh",
+     "keys": "Ctrl+R"
+    },
+    {
+     "label": "Close the Details",
+     "exec": "fili-firewall ctl --pid %pid action close-details",
+     "keys": "Escape"
+    },
+    {
+     "sep": true
+    },
+    {
+     "label": "Show Sidebar",
+     "exec": "fili-firewall ctl --pid %pid action toggle-sidebar",
+     "keys": "Ctrl+B"
+    },
+    {
+     "label": "Debug Logs",
+     "exec": "fili-firewall ctl --pid %pid action debug",
+     "keys": "Ctrl+Shift+L"
+    }
+   ]
+  }
+ ]
+}

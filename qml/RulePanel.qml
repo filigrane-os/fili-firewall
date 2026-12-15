@@ -1,0 +1,218 @@
+// The rule of the chosen program, beside the list: its name, path and package; where it may go (a choice applies at once:
+// refusing more needs no password, allowing more asks for it), why (the note), where the rule comes from, its refusals
+// of the last two weeks, and Delete. A program without a rule (from the Refused list) gets one by choosing a verdict.
+import QtQuick
+import Fili.Firewall
+import Fili.UI
+
+Rectangle {
+    id: panel
+    required property var win
+    readonly property string program: win.selectedProgram
+    readonly property var rule: win.selectedRule
+    readonly property var refused: win.selectedRefusal
+    readonly property bool typing: note.hasFocus
+    property string pkg: ""
+    readonly property bool interpreter: program !== "" && win.engine.isInterpreter(program)
+    color: FiliTheme.background
+    Rectangle { width: FiliTheme.borderWidth; height: parent.height; color: FiliTheme.divider }
+    onProgramChanged: {
+        pkg = program !== "" ? panel.win.engine.packageOf(program) : "";
+        note.text = rule ? rule.note : "";
+    }
+    onRuleChanged: if (!note.hasFocus) note.text = rule ? rule.note : ""
+    function focusVerdict() { choices.itemAt(0).forceActiveFocus(); }
+    function saveNote() {
+        if (rule && note.text !== rule.note)
+            win.setRule(program, rule.allow, note.text);
+    }
+    // The last 14 days, oldest first: [{day, n}]
+    readonly property var days: {
+        const out = [], counts = {};
+        for (const d of (refused ? refused.days : []))
+            counts[d[0]] = d[1];
+        const now = new Date();
+        for (let i = 13; i >= 0; i--) {
+            const t = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+            const key = t.getFullYear() + "-" + String(t.getMonth() + 1).padStart(2, "0") + "-" + String(t.getDate()).padStart(2, "0");
+            out.push({ day: key, n: counts[key] || 0 });
+        }
+        return out;
+    }
+    readonly property int peak: days.reduce((m, d) => Math.max(m, d.n), 0)
+
+    FiliIconButton {
+        id: closer
+        anchors { top: parent.top; topMargin: FiliTheme.space2; right: parent.right; rightMargin: FiliTheme.space2 }
+        name: "x"
+        tip: Fili.tr("Close the details")
+        hint: "Esc"
+        onClicked: panel.win.select("")
+    }
+    Flickable {
+        id: flick
+        anchors { top: parent.top; bottom: parent.bottom; left: parent.left; leftMargin: FiliTheme.borderWidth; right: parent.right }
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        contentWidth: width
+        contentHeight: column.height + 2 * FiliTheme.space4
+        KineticScroll {}
+        Column {
+            id: column
+            x: FiliTheme.space4
+            y: FiliTheme.space4
+            width: flick.width - 2 * FiliTheme.space4
+            spacing: FiliTheme.space2
+            Text {
+                width: parent.width - closer.width
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                text: panel.program !== "" ? panel.win.nameOf(panel.program) : ""
+                font.family: FiliTheme.font
+                font.pixelSize: FiliTheme.sizeTitle
+                font.weight: FiliTheme.weightAccent
+                color: FiliTheme.text
+            }
+            TextEdit {
+                width: parent.width
+                wrapMode: TextEdit.WrapAnywhere
+                readOnly: true
+                selectByMouse: true
+                textFormat: TextEdit.PlainText
+                text: panel.program
+                font.family: FiliTheme.mono
+                font.pixelSize: FiliTheme.sizeSmall
+                color: FiliTheme.textSecondary
+                selectionColor: FiliTheme.selection
+                selectedTextColor: FiliTheme.selectionText
+            }
+            Text {
+                width: parent.width
+                wrapMode: Text.Wrap
+                text: panel.pkg !== "" ? Fili.tr("Package %1").replace("%1", panel.pkg) : Fili.tr("Not from a package")
+                font.family: FiliTheme.font
+                font.pixelSize: FiliTheme.sizeSmall
+                color: FiliTheme.textSecondary
+            }
+            Text {
+                width: parent.width
+                wrapMode: Text.Wrap
+                visible: panel.rule !== null && !panel.rule.found
+                text: Fili.tr("This file is gone: the rule is kept for when it comes back.")
+                font.family: FiliTheme.font
+                font.pixelSize: FiliTheme.sizeSmall
+                color: FiliTheme.warning
+            }
+
+            // ---- Where it may go ----
+            FiliPanelSection { width: parent.width; text: Fili.tr("Network") }
+            Text {
+                width: parent.width
+                wrapMode: Text.Wrap
+                visible: panel.interpreter
+                text: Fili.tr("This program runs scripts for other programs: a rule here would apply to all of them. Give the rule to the application that starts it.")
+                font.family: FiliTheme.font
+                font.pixelSize: FiliTheme.size
+                color: FiliTheme.warning
+            }
+            Column {
+                width: parent.width
+                spacing: 2
+                visible: !panel.interpreter
+                Repeater {
+                    id: choices
+                    model: panel.win.verdicts
+                    FiliChoiceRow {
+                        required property var modelData
+                        width: parent.width
+                        label: modelData.label
+                        selected: panel.rule !== null && panel.rule.allow === modelData.value
+                        onClicked: if (!panel.win.busy && !selected) panel.win.setRule(panel.program, modelData.value, panel.rule ? undefined : note.text)
+                    }
+                }
+            }
+            Text {
+                width: parent.width
+                wrapMode: Text.Wrap
+                visible: !panel.interpreter
+                text: panel.rule ? panel.win.verdict(panel.rule.allow).text : Fili.tr("No rule: this program goes where the mode lets it. Choose above to give it one.")
+                font.family: FiliTheme.font
+                font.pixelSize: FiliTheme.sizeSmall
+                color: FiliTheme.textSecondary
+            }
+
+            // ---- Why ----
+            FiliPanelSection { width: parent.width; text: Fili.tr("Note"); visible: panel.rule !== null }
+            FiliTextField {
+                id: note
+                visible: panel.rule !== null
+                width: parent.width
+                placeholder: Fili.tr("Why (a PDF viewer has no reason to go online)")
+                clearable: true
+                onAccepted: panel.saveNote()
+                onHasFocusChanged: if (!hasFocus) panel.saveNote()
+            }
+            Text {
+                width: parent.width
+                wrapMode: Text.Wrap
+                visible: panel.rule !== null
+                text: !panel.rule ? "" : (panel.rule.origin === "asked" ? Fili.tr("Answered to a question") : Fili.tr("Written by you"))
+                    + (panel.rule.date ? " · " + panel.win.day(panel.rule.date) : "")
+                font.family: FiliTheme.font
+                font.pixelSize: FiliTheme.sizeSmall
+                color: FiliTheme.textSecondary
+            }
+
+            // ---- Refusals of the last two weeks ----
+            FiliPanelSection { width: parent.width; text: Fili.tr("Refused, last 14 days") }
+            Item {
+                width: parent.width
+                height: 40
+                visible: panel.peak > 0
+                Row {
+                    anchors.fill: parent
+                    spacing: 2
+                    Repeater {
+                        model: panel.days
+                        Item {
+                            required property var modelData
+                            width: (panel.width - 2 * FiliTheme.space4 - 13 * 2) / 14
+                            height: parent.height
+                            Rectangle {
+                                anchors.bottom: parent.bottom
+                                width: parent.width
+                                height: modelData.n > 0 ? Math.max(3, parent.height * modelData.n / panel.peak) : 1
+                                radius: FiliTheme.radiusMark
+                                color: modelData.n > 0 ? FiliTheme.danger : FiliTheme.divider
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                onEntered: panel.win.showTip(parent, panel.win.day(modelData.day) + " · " + (modelData.n === 1 ? Fili.tr("1 refusal") : Fili.tr("%1 refusals").replace("%1", modelData.n)))
+                                onExited: panel.win.hideTip(parent)
+                            }
+                        }
+                    }
+                }
+            }
+            Text {
+                width: parent.width
+                wrapMode: Text.Wrap
+                text: panel.peak === 0 ? Fili.tr("Nothing refused") : panel.refused.count === 1 ? Fili.tr("1 refusal in 30 days") : Fili.tr("%1 refusals in 30 days").replace("%1", panel.refused.count)
+                font.family: FiliTheme.font
+                font.pixelSize: FiliTheme.sizeSmall
+                color: FiliTheme.textSecondary
+            }
+
+            Item { width: 1; height: FiliTheme.space2; visible: panel.rule !== null }
+            FiliButton {
+                visible: panel.rule !== null
+                iconName: "trash"
+                label: Fili.tr("Delete the Rule…")
+                enabledState: !panel.win.busy
+                onClicked: panel.win.removeRule(panel.program)
+            }
+        }
+    }
+    FiliScrollBar { flick: flick; anchors { top: parent.top; bottom: parent.bottom; right: parent.right } }
+}
