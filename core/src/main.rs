@@ -14,13 +14,14 @@ const USAGE: &str = "usage: fili-firewall-engine VERB
   rule set PROGRAM all|lan|none [--note TEXT]   change a rule
   rule rm PROGRAM                               remove a rule
   rule answer PROGRAM all|lan|none              the answer to a question of Douane, kept as a rule
+  rule once PROGRAM                             allow a program while it runs, without a rule
   rule list [--json]                            the rules
   mode [light|medium|strict]                    show or change the mode
   refusals [--days N] [--json]                  refused connections, per program
   status [--json]                               whether the engine is in the kernel
   watch                                         notify refusals, follow package updates (started at login)
 root:
-  load [--cgroup PATH]   unload   apply   tighten   refresh";
+  load [--cgroup PATH]   unload   apply   tighten   refresh   once PATH";
 
 // The copy of the rules the kernel enforces: written by root only
 fn need_root() -> Result<(), String> {
@@ -70,6 +71,18 @@ fn root_verb(verb: &str, args: &[String]) -> Result<(), String> {
                 engine::sync_or_reload(&read_rules(Path::new(&root_rules_path()))?).map_err(|e| e.to_string())?;
             }
             Ok(())
+        }
+        // Allow once: the program, while it runs (polkit asks as for apply: it allows more)
+        "once" => {
+            let [path] = args else { return Err(USAGE.into()) };
+            if !path.starts_with('/') || rules::is_interpreter(path) {
+                return Err(tr("{} cannot have a rule of its own", &[path]));
+            }
+            fili_firewall::ident::of(Path::new(path)).map_err(|e| format!("{path}: {e}"))?;
+            if !engine::loaded() {
+                return Err(tr("Douane is not in the kernel: nothing is filtered", &[]));
+            }
+            engine::allow_once(path, &read_rules(Path::new(&root_rules_path()))?).map_err(|e| e.to_string())
         }
         // The whole new rules, read on standard input
         "apply" => install(&stdin_rules()?),
@@ -171,6 +184,10 @@ fn rule_verb(args: &[String]) -> Result<(), String> {
             let note = r.apps.get(path).map(|o| o.note.clone()).unwrap_or_default();
             r.apps.insert(path.clone(), rules::Rule { allow, note, origin: "asked".into(), date: watch::today() });
             save(&r)
+        }
+        [v, path] if v == "once" => {
+            drop(r);
+            run_root(&["once", path], None)
         }
         [v, what] if v == "rm" => {
             let path = program(what, &launchers).or_else(|_| {
@@ -307,7 +324,7 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     };
     let done = match verb.as_str() {
-        "load" | "unload" | "apply" | "tighten" | "refresh" => root_verb(verb, rest),
+        "load" | "unload" | "apply" | "tighten" | "refresh" | "once" => root_verb(verb, rest),
         "rule" => rule_verb(rest),
         "mode" => mode_verb(rest),
         "refusals" => refusals_verb(rest),

@@ -3,7 +3,7 @@
  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
 <!-- Douane (fili-firewall): the rules for outgoing connections. pkexec picks the action by the first argument.
      Refusing more (`tighten`) and reading the rules again (`refresh`) need no password: they can only take away.
-     Allowing more (`apply`) asks an administrator, remembered for a few minutes. -->
+     Allowing more (`apply`, `once`) asks an administrator, remembered for a few minutes. -->
 <policyconfig>
   <vendor>Filigrane</vendor>
   <vendor_url>https://github.com/filigrane-os</vendor_url>
@@ -45,5 +45,18 @@
     </defaults>
     <annotate key="org.freedesktop.policykit.exec.path">@BINDIR@/fili-firewall-engine</annotate>
     <annotate key="org.freedesktop.policykit.exec.argv1">refresh</annotate>
+  </action>
+  <action id="org.filigrane.douane.once">
+    <description>Allow a program the network while it runs</description>
+    <description xml:lang="fr">Autoriser le réseau à un programme tant qu’il tourne</description>
+    <message>Authentication is required to let a program reach more of the network</message>
+    <message xml:lang="fr">Une authentification est nécessaire pour ouvrir le réseau à un programme</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">@BINDIR@/fili-firewall-engine</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">once</annotate>
   </action>
 </policyconfig>

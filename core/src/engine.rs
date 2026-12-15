@@ -78,6 +78,35 @@ fn stamp_path() -> String {
     format!("/run/fili-firewall{}.programs", pin_dir().trim_start_matches(&format!("{BPFFS}/fili-firewall")).replace('/', "_"))
 }
 
+// Programs allowed once ("Allow once"): one path per line, kept in /run (gone at boot) and by root only. An entry lasts
+// while a process runs that program; `sync` drops the others, and a rule for the program replaces it
+pub fn once_path() -> String {
+    stamp_path().replace(".programs", ".once")
+}
+
+pub fn once_list() -> Vec<String> {
+    fs::read_to_string(once_path()).unwrap_or_default().lines().filter(|l| l.starts_with('/')).map(String::from).collect()
+}
+
+// Whether a process runs the program with this device and inode (root sees every process)
+pub fn running(id: &ident::Id) -> bool {
+    let Ok(dir) = fs::read_dir("/proc") else { return false };
+    dir.flatten()
+        .filter(|d| d.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()))
+        .filter_map(|d| ident::of(&d.path().join("exe")).ok())
+        .any(|x| x.dev == id.dev && x.ino == id.ino)
+}
+
+// Adds a program to the list allowed once, then puts it in the kernel
+pub fn allow_once(path: &str, r: &rules::Rules) -> io::Result<()> {
+    let mut list = once_list();
+    if !list.iter().any(|p| p == path) {
+        list.push(path.to_string());
+    }
+    fs::write(once_path(), list.iter().map(|p| format!("{p}\n")).collect::<String>())?;
+    sync_or_reload(r).map(|_| ())
+}
+
 // The programs this engine would load, without the map descriptors (they change at each load)
 fn fingerprint(fields: &btf::Fields) -> String {
     use std::hash::{Hash, Hasher};
@@ -132,6 +161,7 @@ fn attach(cgroup: &str, fields: &btf::Fields) -> io::Result<()> {
 
 pub fn unload() -> io::Result<()> {
     let _ = fs::remove_file(stamp_path());
+    let _ = fs::remove_file(once_path());
     let dir = pin_dir();
     if !Path::new(&dir).exists() {
         return Ok(());
@@ -165,6 +195,22 @@ pub fn sync(r: &rules::Rules) -> io::Result<Vec<String>> {
             }
             Err(_) => missing.push(path.clone()),
         }
+    }
+    // Allowed once: while the program runs, unless a rule says otherwise
+    let mut kept = Vec::new();
+    for path in once_list() {
+        if r.apps.contains_key(&path) {
+            continue;
+        }
+        let Ok(id) = ident::of(Path::new(&path)) else { continue };
+        if !running(&id) {
+            continue;
+        }
+        want.push((progs::key(id.dev, id.ino), progs::value(rules::Verdict::All.kernel(), id.generation.unwrap_or(progs::ANY))));
+        kept.push(path);
+    }
+    if kept != once_list() {
+        let _ = fs::write(once_path(), kept.iter().map(|p| format!("{p}\n")).collect::<String>());
     }
     for k in bpf::keys(&map, 16)? {
         if !want.iter().any(|(w, _)| w[..] == k[..]) {

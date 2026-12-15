@@ -212,7 +212,9 @@ fn ask(title: &str, body: &str, buttons: &[(&str, String)], path: &str) {
             return;
         };
         let choice = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if matches!(choice.as_str(), "all" | "lan" | "none") {
+        if choice == "once" {
+            let _ = Command::new(exe).args(["rule", "once", &path]).stdin(Stdio::null()).status();
+        } else if matches!(choice.as_str(), "all" | "lan" | "none") {
             let _ = Command::new(exe).args(["rule", "answer", &path, &choice]).stdin(Stdio::null()).status();
         }
     });
@@ -293,7 +295,12 @@ impl Notifier {
                         "It has no rule, so Douane refused its connection. Your answer becomes its rule; the application may have to try again.",
                         &[],
                     ),
-                    &[("all", tr("Allow", &[])), ("lan", tr("Local network only", &[])), ("none", tr("Never", &[]))],
+                    &[
+                        ("once", tr("Allow once", &[])),
+                        ("all", tr("Always allow", &[])),
+                        ("lan", tr("Local network only", &[])),
+                        ("none", tr("Never", &[])),
+                    ],
                     &asked,
                 );
                 return;
@@ -381,9 +388,21 @@ pub fn run() -> io::Result<()> {
     // The engine may be reloaded (a new version): its ring buffer is then a new one, pinned in place of the old
     let mut ring_pin = pin_inode();
     let mut checked = Instant::now();
+    let mut once_dropped: Vec<String> = Vec::new();
     loop {
         if checked.elapsed() >= RECHECK {
             checked = Instant::now();
+            // Allowed once: when the program no longer runs (as far as the user's processes show), root drops it
+            let once = engine::once_list();
+            let gone: Vec<String> = once
+                .iter()
+                .filter(|p| ident::of(Path::new(p.as_str())).map_or(true, |id| !engine::running(&id)))
+                .cloned()
+                .collect();
+            if gone.iter().any(|p| !once_dropped.contains(p)) {
+                refresh_by_root();
+            }
+            once_dropped = gone;
             let now = pin_inode();
             if now.is_some()
                 && now != ring_pin

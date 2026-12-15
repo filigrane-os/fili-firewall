@@ -10,7 +10,9 @@ the runit service `fili-firewall`; nothing of Douane stays running as root.
   launched by a refused application stays refused.
 - Loopback is always allowed; services of the system (below uid 1000) are not filtered.
 - Refusing more needs no password; allowing more asks an administrator (polkit).
-- Modes: `light` (default, a program without a rule goes out), `medium`, `strict` (questions, to come).
+- Modes: `light` (default, a program without a rule goes out); `medium` (its first connection is announced, and a
+  program the user owns is refused and asked); `strict` (a program without a rule is refused, then asked: Allow once,
+  Always allow, Local network only, Never). "Allow once" is not a rule: it lasts while the program runs.
 
 ```
 fili-firewall-engine rule add fili-preview none --note "a PDF viewer has no reason to go online"

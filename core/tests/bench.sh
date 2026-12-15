@@ -33,6 +33,7 @@ trap cleanup EXIT INT TERM
 for name in none lan all; do cp /usr/bin/bash "$TMP/net-$name"; done
 # A program the user owns (built or downloaded by them): "unverified"
 cp /usr/bin/bash "$TMP/own-bash" && chown "$USER_ID" "$TMP/own-bash"
+cp /usr/bin/bash "$TMP/once-bash"
 cp /usr/bin/python3 "$TMP/py-none"
 cat > "$TMP/rules.toml" <<RULES
 mode = "light"
@@ -115,6 +116,15 @@ expect refused "strict, no rule, UDP sendto" "$(run user /usr/bin/python3 -c "im
 expect allowed "strict, no rule, loopback" "$(run user /usr/bin/bash -c "$(tcp 127.0.0.1 9)")"
 expect allowed "strict, rule all" "$(run user "$TMP/net-all" -c "$(tcp $WAN 443)")"
 expect allowed "strict, no rule under rule all" "$(run user "$TMP/net-all" -c "/usr/bin/bash -c '$(tcp $WAN 443)'; true")"
+# Allow once: while a process runs the program, then gone at the next sync
+expect refused "strict, before allow once" "$(run user "$TMP/once-bash" -c "$(tcp $WAN 443)")"
+"$TMP/once-bash" -c 'sleep 30' &
+ONCE=$!
+"$ENGINE" once "$TMP/once-bash"
+expect allowed "strict, allowed once, while it runs" "$(run user "$TMP/once-bash" -c "$(tcp $WAN 443)")"
+kill "$ONCE" && wait "$ONCE" 2>/dev/null
+"$ENGINE" refresh
+expect refused "strict, allowed once, after it ended" "$(run user "$TMP/once-bash" -c "$(tcp $WAN 443)")"
 mode medium
 # The first connection is announced (once per program and boot), the second one is not; both go out
 expect allowed "medium, no rule, first connection" "$(run user /usr/bin/bash -c "$(tcp $WAN 443)")"
