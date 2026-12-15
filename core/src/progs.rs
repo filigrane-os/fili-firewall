@@ -3,7 +3,8 @@
 //   - is it a user's program (uid 1000 and above)? Root services are never filtered;
 //   - its executable and those of its parents, up to DEPTH: does any of them have a rule? The strictest one wins, so a
 //     refusal is inherited by every program started below it and never widened by a child (`curl` run by a refused
-//     application stays refused, even when `curl` alone is allowed);
+//     application stays refused, even when `curl` alone is allowed); a rule an application declares stricter than
+//     "all" is its program's own (OWN_ONLY), not inherited;
 //   - none of them has one: the mode decides, through the entry of key 0 (device 0, inode 0: never a file) that `sync`
 //     writes, its verdict then a flag. Light and medium allow, strict refuses; in medium the first connection of each
 //     program since boot is announced (one event with the verdict ALL; the map `seen` keeps who was announced);
@@ -23,6 +24,10 @@ pub const LAN: u32 = 2;
 pub const NONE: u32 = 3;
 // Not a verdict: the mark of an agent's session (Lia's fili-ai-session, fili-ai-daemon). What it runs without a rule is asked in medium
 pub const AGENT: u32 = 4;
+// Added to a verdict stricter than ALL that only its own program obeys: what an application declares (declared.rs).
+// "None" declared by a viewer says it never connects, not that nothing it starts may (a browser opened by `xdg-open`,
+// another application); the user's own rules are inherited
+pub const OWN_ONLY: u32 = 4;
 // Rule value: the verdict, then the generation of the file (or ANY when the file system has none we can read)
 pub const ANY: u32 = u32::MAX;
 // The entry of the mode, for the programs without a rule: its verdict, then ANNOUNCE or 0
@@ -193,6 +198,15 @@ pub fn program(family: u32, f: &Fields, rules: RawFd, events: RawFd, seen: RawFd
         a.load32(R1, R0, 0).jump(Cond::Ne32(R1, AGENT as i32), &rule);
         a.store32_imm(FP, AGT, 1).jump(Cond::Always, &next);
         a.label(&rule);
+        // A verdict for its own program only (OWN_ONLY): the verdict itself at level 0, nothing above
+        let plain = format!("plain{level}");
+        a.jump(Cond::Lt(R1, (ALL + OWN_ONLY) as i32), &plain);
+        if level == 0 {
+            a.add_imm(R1, -(OWN_ONLY as i32));
+        } else {
+            a.jump(Cond::Always, &next);
+        }
+        a.label(&plain);
         a.load32(R2, FP, ACC).jump(Cond::GeR(R2, R1), &next);
         a.store32(FP, ACC, R1);
         a.label(&next);

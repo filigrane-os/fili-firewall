@@ -54,11 +54,12 @@ allow = "all"
 allow = "none"
 RULES
 
-# What the applications declare (declared.rs): socat, a program of /usr, declares no network; a declaration for a
+# What the applications declare (declared.rs): socat and xargs, programs of /usr, declare no network; a declaration for a
 # program outside /usr counts for nothing
 mkdir -m 755 "$TMP/declared"
 printf 'allow = "none"\nwhy = "bench"\n' > "$TMP/declared/socat.toml"
 printf 'allow = "none"\nwhy = "bench"\nprogram = "%s"\n' "$TMP/own-bash" > "$TMP/declared/own-bash.toml"
+printf 'allow = "none"\nwhy = "bench"\n' > "$TMP/declared/xargs.toml"
 SOCAT=$(command -v socat || true)
 
 PASS=0
@@ -134,6 +135,8 @@ if [ -n "$SOCAT" ]; then
 else
 	echo "skip  declared rules: no socat"
 fi
+# A declared refusal is its program's own: what it starts (xargs runs bash) is not refused with it
+expect allowed "declared none, not inherited" "$(run user /usr/bin/xargs -a /dev/null "$TMP/own-bash" -c "$(tcp $WAN 443)")"
 expect allowed "declared outside /usr: ignored" "$(run user "$TMP/own-bash" -c "$(tcp $WAN 443)")"
 mode() { sed -i "s/^mode = .*/mode = \"$1\"/" "$TMP/rules.toml" && "$ENGINE" refresh; }
 mode strict

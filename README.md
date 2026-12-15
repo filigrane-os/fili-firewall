@@ -16,6 +16,9 @@ the runit service `fili-firewall`; nothing of Douane stays running as root.
 - Modes: `light` (default, a program without a rule goes out); `medium` (its first connection is announced, and a
   program the user owns, or one run by an agent's session (Lia's `fili-ai-session` and `fili-ai-daemon`), is refused and asked); `strict` (a program without a rule is refused, then asked: Allow once,
   Always allow, Local network only, Never). "Allow once" is not a rule: it lasts while the program runs.
+- An application may declare its program's default (`/usr/share/filigrane/shell/firewall/<program>.toml`, from its
+  package: root's files for root's programs under `/usr` only), shown with its reason; the user's own rule replaces it.
+  A declared "none" or "local network" is the program's own, not inherited by what it starts (the browser it opens).
 
 ```
 fili-firewall-engine rule add fili-preview none --note "a PDF viewer has no reason to go online"

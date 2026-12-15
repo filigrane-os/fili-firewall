@@ -249,7 +249,8 @@ pub fn sync(r: &rules::Rules) -> io::Result<Vec<String>> {
         if let Ok(id) = ident::of(Path::new(path))
             && !users.contains(&progs::key(id.dev, id.ino))
         {
-            want.push((progs::key(id.dev, id.ino), progs::value(rule.allow.kernel(), id.generation.unwrap_or(progs::ANY))));
+            let own = if rule.allow == rules::Verdict::All { 0 } else { progs::OWN_ONLY };
+            want.push((progs::key(id.dev, id.ino), progs::value(rule.allow.kernel() + own, id.generation.unwrap_or(progs::ANY))));
         }
     }
     // The sessions of the agents: a mark, not a rule (what they run is asked in medium), unless the user wrote one
