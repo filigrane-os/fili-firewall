@@ -92,6 +92,11 @@ pub fn once_path() -> String {
     stamp_path().replace(".programs", ".once")
 }
 
+// The versions the links of the rules lead to (rule path, tab, target), to keep an older one while it runs
+fn targets_path() -> String {
+    stamp_path().replace(".programs", ".targets")
+}
+
 pub fn once_list() -> Vec<String> {
     fs::read_to_string(once_path()).unwrap_or_default().lines().filter(|l| l.starts_with('/')).map(String::from).collect()
 }
@@ -170,6 +175,7 @@ fn attach(cgroup: &str, fields: &btf::Fields) -> io::Result<()> {
 pub fn unload() -> io::Result<()> {
     let _ = fs::remove_file(stamp_path());
     let _ = fs::remove_file(once_path());
+    let _ = fs::remove_file(targets_path());
     let dir = pin_dir();
     if !Path::new(&dir).exists() {
         return Ok(());
@@ -196,6 +202,33 @@ pub fn sync(r: &rules::Rules) -> io::Result<Vec<String>> {
     // The programs without a rule: what the mode says
     let announce = if r.mode == rules::Mode::Medium { progs::ANNOUNCE } else { 0 };
     want.push((progs::DEFAULT_KEY, progs::value(r.mode.default_verdict().kernel(), announce)));
+    // A rule on a link (a program that updates itself) follows the link; the version it led to before stays allowed
+    // as long as a process still runs it (an agent's session started before the update)
+    let before = fs::read_to_string(targets_path()).unwrap_or_default();
+    let mut targets = String::new();
+    for (path, rule) in &r.apps {
+        if !Path::new(path).is_symlink() {
+            continue;
+        }
+        let now = fs::canonicalize(path).ok();
+        if let Some(now) = &now {
+            targets.push_str(&format!("{path}\t{}\n", now.display()));
+        }
+        for old in before.lines().filter_map(|l| l.split_once('\t')).filter(|(p, _)| p == path).map(|(_, t)| t) {
+            if now.as_deref().is_some_and(|n| n == Path::new(old)) {
+                continue;
+            }
+            if let Ok(id) = ident::of(Path::new(old))
+                && running(&id)
+            {
+                want.push((progs::key(id.dev, id.ino), progs::value(rule.allow.kernel(), id.generation.unwrap_or(progs::ANY))));
+                targets.push_str(&format!("{path}\t{old}\n"));
+            }
+        }
+    }
+    if targets != before {
+        let _ = fs::write(targets_path(), &targets);
+    }
     for (path, rule) in &r.apps {
         match ident::of(Path::new(path)) {
             Ok(id) => {

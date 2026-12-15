@@ -183,11 +183,15 @@ fn program_to_ask(e: &progs::Event) -> Option<String> {
     for level in 0..progs::DEPTH {
         let exe = match exe_of(pid) {
             Some(exe) => exe,
-            None if level == 0 => return by_name(e).filter(|p| !rules::is_interpreter(p)),
+            None if level == 0 => {
+                return by_name(e)
+                    .filter(|p| !rules::is_interpreter(p))
+                    .map(|p| apps::stable(Path::new(&p)).to_string_lossy().into_owned());
+            }
             None => return None,
         };
         if !rules::is_interpreter(&exe) {
-            return Some(exe);
+            return Some(apps::stable(Path::new(&exe)).to_string_lossy().into_owned());
         }
         let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
         // pid (comm) state ppid ...: the name may hold spaces and brackets, the fields start after the last ')'

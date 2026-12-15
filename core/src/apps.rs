@@ -35,9 +35,44 @@ fn exec_path(exec: &str) -> Option<PathBuf> {
 
 pub fn which(cmd: &str) -> Option<PathBuf> {
     if cmd.contains('/') {
-        return fs::canonicalize(cmd).ok();
+        return fs::canonicalize(cmd).ok().map(|c| stable(&c));
     }
-    env::var("PATH").ok()?.split(':').map(|d| Path::new(d).join(cmd)).find(|p| p.is_file()).and_then(|p| fs::canonicalize(p).ok())
+    let found = env::var("PATH").ok()?.split(':').map(|d| Path::new(d).join(cmd)).find(|p| p.is_file())?;
+    let real = fs::canonicalize(&found).ok()?;
+    Some(if found.is_symlink() && updates_itself(&real) { found } else { real })
+}
+
+// A program that updates itself puts each version in a folder of its own (~/.local/share/claude/versions/2.1.348) and
+// moves a link (~/.local/bin/claude): the application is the link, not the version. Only for programs in a home or
+// in /opt; those of the packages keep their own path (xbps replaces the file in place)
+fn updates_itself(real: &Path) -> bool {
+    real.starts_with("/home") || real.starts_with("/opt") || real.starts_with("/root")
+}
+
+// The name a rule should keep for this program: the link of PATH that leads to it, when it updates itself
+pub fn stable(real: &Path) -> PathBuf {
+    if !updates_itself(real) {
+        return real.to_path_buf();
+    }
+    let mut dirs: Vec<PathBuf> =
+        env::var("PATH").unwrap_or_default().split(':').filter(|d| d.starts_with('/')).map(PathBuf::from).collect();
+    if let Ok(home) = env::var("HOME") {
+        dirs.push(Path::new(&home).join(".local/bin"));
+    }
+    link_in(real, &dirs).unwrap_or_else(|| real.to_path_buf())
+}
+
+fn link_in(real: &Path, dirs: &[PathBuf]) -> Option<PathBuf> {
+    for dir in dirs {
+        let Ok(entries) = fs::read_dir(&dir) else { continue };
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_symlink() && fs::canonicalize(&p).is_ok_and(|c| c == real) {
+                return Some(p);
+            }
+        }
+    }
+    None
 }
 
 fn parse(id: &str, text: &str, lang: &str) -> Option<Launcher> {
@@ -103,6 +138,22 @@ pub fn resolve(what: &str, launchers: &[Launcher]) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_that_updates_itself_keeps_the_name_of_its_link() {
+        assert!(updates_itself(Path::new("/home/u/.local/share/claude/versions/2.1.348")));
+        assert!(!updates_itself(Path::new("/usr/bin/fili-mail")));
+        let dir = env::temp_dir().join(format!("fili-firewall-links-{}", std::process::id()));
+        let (versions, bin) = (dir.join("versions"), dir.join("bin"));
+        fs::create_dir_all(&versions).unwrap();
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(versions.join("2.1.348"), "").unwrap();
+        std::os::unix::fs::symlink(versions.join("2.1.348"), bin.join("claude")).unwrap();
+        let real = fs::canonicalize(versions.join("2.1.348")).unwrap();
+        assert_eq!(link_in(&real, &[bin.clone()]), Some(bin.join("claude")));
+        assert_eq!(link_in(&real, &[versions.clone()]), None);
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_launcher_gives_its_name_in_the_language() {

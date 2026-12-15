@@ -10,6 +10,9 @@ the runit service `fili-firewall`; nothing of Douane stays running as root.
   launched by a refused application stays refused.
 - Loopback is always allowed; services of the system (below uid 1000) are not filtered.
 - Refusing more needs no password; allowing more asks an administrator (polkit).
+- A program that updates itself (each version in its own folder, a link in `PATH` moved at each update, like
+  `~/.local/bin/claude`) gets its rule on the link: the rule follows the updates, and the previous version stays
+  allowed while it still runs.
 - Modes: `light` (default, a program without a rule goes out); `medium` (its first connection is announced, and a
   program the user owns, or one run by an agent's session (`fili-ai-session`), is refused and asked); `strict` (a program without a rule is refused, then asked: Allow once,
   Always allow, Local network only, Never). "Allow once" is not a rule: it lasts while the program runs.
