@@ -1,0 +1,96 @@
+name: CI
+
+# Every push to main (and every pull request) builds and tests in a Void container, the distribution Douane is developed
+# on. On main, when that passes and the version of Cargo.toml has no release yet, the release job publishes it: the tag
+# v<version> and a GitHub release with the matching CHANGELOG.md section as notes. So a new version is a commit that
+# raises `version` in Cargo.toml and adds its CHANGELOG.md section: merging it to main is what tags it (test it live first).
+# The Filigrane xbps repository pins a tag (apps/fili-firewall/upstream in filigrane-os/filigrane).
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to a pull request stops the run of the previous one
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      ref: ${{ steps.image.outputs.ref }}
+      tag: ${{ steps.image.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Builder image (made when its Dockerfile changes, and once a week)
+        id: image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$(date -u +%G%V)-$(sha256sum .github/builder/Dockerfile | cut -c1-12)"
+          ref="ghcr.io/${GITHUB_REPOSITORY}-builder:$tag"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          if ! docker manifest inspect "$ref" >/dev/null 2>&1; then
+            docker build --pull -t "$ref" .github/builder
+            docker push "$ref"
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  check:
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            .cache/cargo
+            .cache/target
+            .cache/go-build
+            .cache/go-mod
+          key: check-${{ needs.image.outputs.tag }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: check-${{ needs.image.outputs.tag }}-
+      - run: echo "${{ github.token }}" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: make check
+        run: .github/builder/run.sh "${{ needs.image.outputs.ref }}" check
+
+  release:
+    needs: check
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - name: Release the version of Cargo.toml when it has none yet
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          test -n "$version" || { echo "::error::no version in Cargo.toml"; exit 1; }
+          tag="v$version"
+          if gh release view "$tag" >/dev/null 2>&1 || git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1; then
+            echo "$tag is already released: nothing to do"
+            exit 0
+          fi
+          # The notes: the section of CHANGELOG.md whose heading starts with the version ("## 1.4.1", "## v3.1.0 (date)", "## 0.1.4 - date")
+          awk -v v="$version" '/^## / { h = $2; sub(/^v/, "", h); on = (h == v); next } on' CHANGELOG.md > notes.md
+          test -s notes.md || { echo "::error::no section for $version in CHANGELOG.md: the version was raised without its notes"; exit 1; }
+          gh release create "$tag" --target "$GITHUB_SHA" --title "Douane $tag" --notes-file notes.md
