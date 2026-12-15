@@ -558,6 +558,7 @@ pub fn read_state(
                 "program": p,
                 "name": apps::name_of(p, launchers),
                 "allow": x.allow.name(),
+                "sites": x.sites,
                 "note": x.note,
                 "origin": x.origin,
                 "date": x.date,

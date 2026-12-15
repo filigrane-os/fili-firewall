@@ -21,11 +21,15 @@ FiliDialog {
     cardWidth: 520
     confirmLabel: known ? Fili.tr("Change the Rule") : Fili.tr("Add the Rule")
     cancelLabel: Fili.tr("Cancel")
-    confirmEnabled: program !== "" && !interpreter && !win.busy
+    confirmEnabled: program !== "" && !interpreter && !win.busy && (allow !== "sites" || sites.length > 0)
+    // The names typed for "Chosen sites only", separated by spaces or commas; one that is not a host name keeps the sheet open
+    readonly property var typedSites: sitesField.text.split(/[\s,]+/).filter(s => s !== "")
+    readonly property var sites: typedSites.every(s => win.siteName(s) !== "") ? typedSites.map(s => win.siteName(s)) : []
     function openFor(p) {
         candidates = JSON.parse(win.engine.candidates());
         search.text = "";
         note.text = "";
+        sitesField.text = "";
         allow = "none";
         const hit = candidates.find(c => c.path === p);
         chosen = hit ? p : "";
@@ -36,7 +40,7 @@ FiliDialog {
             Qt.callLater(() => list.positionViewAtIndex(shown.indexOf(hit), ListView.Center));
     }
     onAccepted: {
-        win.setRule(program, allow, note.text);
+        win.setRule(program, allow, note.text, sites);
         win.select(program);
         if (win.page === "ports")
             win.setPage("programs");
@@ -162,6 +166,13 @@ FiliDialog {
             current: sheet.allow
             onPicked: v => sheet.allow = v
         }
+    }
+    FiliTextField {
+        id: sitesField
+        width: parent.width
+        visible: sheet.allow === "sites"
+        placeholder: Fili.tr("Sites, separated by spaces: example.org www.example.org")
+        clearable: true
     }
     FiliTextField {
         id: note

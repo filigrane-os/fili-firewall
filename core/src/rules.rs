@@ -512,7 +512,8 @@ origin = "asked"
 
     #[test]
     fn sites_are_read_written_and_checked() {
-        let text = "mode = \"light\"\n[apps.\"/usr/bin/curl\"]\nallow = \"sites\"\nsites = [\"One.One.one.one.\", \"example.org\"]\n";
+        let text =
+            "mode = \"light\"\n[apps.\"/usr/bin/curl\"]\nallow = \"sites\"\nsites = [\"One.One.one.one.\", \"example.org\"]\n";
         let r = parse(text).unwrap();
         assert_eq!(r.apps["/usr/bin/curl"].sites, vec!["one.one.one.one", "example.org"]);
         assert_eq!(parse(&write(&r)).unwrap(), r);
@@ -534,4 +535,3 @@ origin = "asked"
         assert!(widening(&r, &lan).is_some() && widening(&lan, &r).is_some(), "sites and lan allow different addresses");
     }
 }
-

@@ -13,18 +13,31 @@ Rectangle {
     readonly property var refused: win.selectedRefusal
     readonly property bool typing: note.hasFocus
     property string pkg: ""
+    // "Chosen sites only" picked, before its first site: the rule is written with that site
+    property bool choosingSites: false
+    readonly property var sites: rule && rule.allow === "sites" ? rule.sites : []
+    function addSite() {
+        const n = win.siteName(siteField.text);
+        if (n === "" || win.busy)
+            return;
+        if (sites.indexOf(n) < 0)
+            win.setRule(program, "sites", rule ? undefined : note.text, sites.concat([n]));
+        siteField.text = "";
+        choosingSites = false;
+    }
     readonly property bool interpreter: program !== "" && win.engine.isInterpreter(program)
     color: FiliTheme.background
     Rectangle { width: FiliTheme.borderWidth; height: parent.height; color: FiliTheme.divider }
     onProgramChanged: {
         pkg = program !== "" ? panel.win.engine.packageOf(program) : "";
+        choosingSites = false;
         note.text = rule ? rule.note : "";
     }
     onRuleChanged: if (!note.hasFocus) note.text = rule ? rule.note : ""
     function focusVerdict() { choices.itemAt(0).forceActiveFocus(); }
     function saveNote() {
         if (rule && note.text !== rule.note)
-            win.setRule(program, rule.allow, note.text);
+            win.setRule(program, rule.allow, note.text, rule.sites);
     }
     // The last 14 days, oldest first: [{day, n}]
     readonly property var days: {
@@ -126,8 +139,16 @@ Rectangle {
                         required property var modelData
                         width: parent.width
                         label: modelData.label
-                        selected: panel.rule !== null && panel.rule.allow === modelData.value
-                        onClicked: if (!panel.win.busy && !selected) panel.win.setRule(panel.program, modelData.value, panel.rule ? undefined : note.text)
+                        selected: modelData.value === "sites" && panel.choosingSites || !panel.choosingSites && panel.rule !== null && panel.rule.allow === modelData.value
+                        onClicked: {
+                            if (panel.win.busy || selected)
+                                return;
+                            panel.choosingSites = modelData.value === "sites";
+                            if (panel.choosingSites)
+                                siteField.forceActiveFocus();
+                            else
+                                panel.win.setRule(panel.program, modelData.value, panel.rule ? undefined : note.text);
+                        }
                     }
                 }
             }
@@ -135,10 +156,55 @@ Rectangle {
                 width: parent.width
                 wrapMode: Text.Wrap
                 visible: !panel.interpreter
-                text: panel.rule ? panel.win.verdict(panel.rule.allow).text : Fili.tr("No rule: this program goes where the mode lets it. Choose above to give it one.")
+                text: panel.choosingSites ? panel.win.verdict("sites").text : panel.rule ? panel.win.verdict(panel.rule.allow).text : Fili.tr("No rule: this program goes where the mode lets it. Choose above to give it one.")
                 font.family: FiliTheme.font
                 font.pixelSize: FiliTheme.sizeSmall
                 color: FiliTheme.textSecondary
+            }
+
+            // ---- Sites ----
+            FiliPanelSection { width: parent.width; text: Fili.tr("Sites"); visible: panel.choosingSites || panel.sites.length > 0 }
+            Repeater {
+                model: panel.choosingSites ? [] : panel.sites
+                Item {
+                    required property string modelData
+                    width: parent.width
+                    height: 28
+                    Text {
+                        anchors { left: parent.left; right: drop.left; rightMargin: FiliTheme.space2; verticalCenter: parent.verticalCenter }
+                        elide: Text.ElideRight
+                        text: parent.modelData
+                        font.family: FiliTheme.font
+                        font.pixelSize: FiliTheme.size
+                        color: FiliTheme.text
+                    }
+                    FiliIconButton {
+                        id: drop
+                        anchors { right: parent.right; verticalCenter: parent.verticalCenter }
+                        name: "x"
+                        enabled: panel.sites.length > 1 && !panel.win.busy
+                        tip: panel.sites.length > 1 ? Fili.tr("Remove this site") : Fili.tr("A rule keeps one site at least: choose another verdict instead")
+                        onClicked: panel.win.setRule(panel.program, "sites", undefined, panel.sites.filter(s => s !== parent.modelData))
+                    }
+                }
+            }
+            Row {
+                width: parent.width
+                spacing: FiliTheme.space2
+                visible: panel.choosingSites || panel.sites.length > 0
+                FiliTextField {
+                    id: siteField
+                    width: parent.width - addButton.width - FiliTheme.space2
+                    placeholder: Fili.tr("Add a site: example.org")
+                    clearable: true
+                    onAccepted: panel.addSite()
+                }
+                FiliButton {
+                    id: addButton
+                    label: Fili.tr("Add")
+                    enabled: panel.win.siteName(siteField.text) !== "" && !panel.win.busy
+                    onClicked: panel.addSite()
+                }
             }
 
             Text {

@@ -67,6 +67,7 @@ ApplicationWindow {
     // ---- Words -----------------------------------------------------------------------------------------------------
     readonly property var verdicts: [
         { value: "all", label: Fili.tr("Internet and local network"), hue: "green", icon: "globe", text: Fili.tr("It may connect to any address, on the internet or on the local network.") },
+        { value: "sites", label: Fili.tr("Chosen sites only"), hue: "cyan", icon: "link", text: Fili.tr("It may connect only to the sites listed below, after asking the name servers where they are. A name counts whole: example.org and www.example.org are two sites.") },
         { value: "lan", label: Fili.tr("Local network only"), hue: "blue", icon: "router", text: Fili.tr("It may connect to this computer and to the devices of the local network (printer, NAS, phone), nothing beyond the router.") },
         { value: "none", label: Fili.tr("Blocked"), hue: "red", icon: "circle-off", text: Fili.tr("It may not connect anywhere, not even to the local network.") }
     ]
@@ -97,12 +98,20 @@ ApplicationWindow {
         asking = { title: title, text: text, label: label, tool: tool, args: args };
         confirm.open();
     }
-    function setRule(program, allow, note) {
+    // A host name as Douane takes it (lowercase, two labels at least, no wildcard): the name, or "" when it is not one
+    function siteName(text) {
+        const n = text.trim().toLowerCase().replace(/^[a-z]+:\/\//, "").replace(/[\/:].*$/, "").replace(/\.$/, "");
+        return /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(n) && n.length <= 253 ? n : "";
+    }
+    function setRule(program, allow, note, sites) {
         // A rule its application declares is not the user's yet: theirs is added beside it
         const known = rules.some(r => r.program === program && r.origin !== "package");
         const args = ["rule", known ? "set" : "add", program, allow];
         if (note !== undefined)
             args.push("--note", note);
+        if (allow === "sites")
+            for (const s of (sites || []))
+                args.push("--site", s);
         run(Fili.tr("%1: %2").replace("%1", nameOf(program)).replace("%2", verdict(allow).label), "engine", args);
     }
     function removeRule(program) {
