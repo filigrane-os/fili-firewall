@@ -174,6 +174,9 @@ pub fn program(family: u32, f: &Fields, rules: RawFd, events: RawFd, seen: RawFd
             a.load32(R1, FP, KEY).store32(FP, EVT + 32, R1);
             a.load32(R1, FP, GEN).store32(FP, EVT + 36, R1);
         }
+        // A task whose program cannot be read (a kernel thread, a read that failed) leaves the key at zero: that is the
+        // entry of the mode, not a rule, and must not be taken for one
+        a.load64(R1, FP, KEY + 8).jump(Cond::Eq(R1, 0), &next);
         a.map(R1, rules).mov(R2, FP).add_imm(R2, KEY as i32).call(LOOKUP);
         a.jump(Cond::Eq(R0, 0), &next);
         a.load32(R1, R0, 4).jump(Cond::Eq32(R1, ANY as i32), &found);
