@@ -170,7 +170,7 @@ Rectangle {
                 width: parent.width
                 wrapMode: Text.Wrap
                 visible: panel.rule !== null
-                text: !panel.rule ? "" : (panel.rule.origin === "asked" ? Fili.tr("Answered to a question") : Fili.tr("Written by you"))
+                text: !panel.rule ? "" : (panel.rule.origin === "package" ? Fili.tr("Declared by the application. A choice of yours replaces it.") : panel.rule.origin === "asked" ? Fili.tr("Answered to a question") : Fili.tr("Written by you"))
                     + (panel.rule.date ? " · " + panel.win.day(panel.rule.date) : "")
                 font.family: FiliTheme.font
                 font.pixelSize: FiliTheme.sizeSmall
@@ -220,7 +220,7 @@ Rectangle {
 
             Item { width: 1; height: FiliTheme.space2; visible: panel.rule !== null }
             FiliButton {
-                visible: panel.rule !== null
+                visible: panel.rule !== null && panel.rule.origin !== "package"
                 iconName: "trash"
                 label: Fili.tr("Delete the Rule…")
                 enabledState: !panel.win.busy

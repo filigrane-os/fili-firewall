@@ -464,10 +464,8 @@ fn incoming_bin() -> Option<PathBuf> {
 /// The rules in use: the user's file, else the root copy (what the kernel has)
 fn current_rules() -> rules::Rules {
     let user = watch::user_rules_path();
-    if user.exists() {
-        return std::fs::read_to_string(&user).ok().and_then(|t| rules::parse(&t).ok()).unwrap_or_default();
-    }
-    root::read_rules(Path::new(&root::root_rules_path())).unwrap_or_default()
+    let path = if user.exists() { user } else { std::path::PathBuf::from(root::root_rules_path()) };
+    root::read_rules(&path).unwrap_or_default()
 }
 
 /// `fili-firewall list`: `enabled on|off`, `NAME on|off` (a preset), `port PROTO:PORT:SCOPE[:NAME]`
@@ -548,8 +546,11 @@ pub fn read_state(
         }
         e.3.push((day.clone(), *n));
     }
-    let rules_json: Vec<serde_json::Value> = r
-        .apps
+    // The user's rules, then what the applications declare for the other programs (origin "package")
+    let mut all = r.declared.clone();
+    all.retain(|p, _| !r.apps.contains_key(p));
+    all.extend(r.apps.clone());
+    let rules_json: Vec<serde_json::Value> = all
         .iter()
         .map(|(p, x)| {
             let c = per.get(p.as_str());
@@ -576,7 +577,7 @@ pub fn read_state(
                 "week": w,
                 "last": last,
                 "days": days,
-                "allow": r.apps.get(*p).map_or("", |x| x.allow.name()),
+                "allow": all.get(*p).map_or("", |x| x.allow.name()),
             })
         })
         .collect();

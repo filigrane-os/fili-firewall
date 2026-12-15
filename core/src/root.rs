@@ -12,12 +12,15 @@ pub fn root_rules_path() -> String {
     env::var("FILI_FIREWALL_ROOT_RULES").unwrap_or_else(|_| "/etc/filigrane/fili-firewall.toml".into())
 }
 
+/// A rules file, with what the applications declare beside it (rules::Rules::declared)
 pub fn read_rules(path: &Path) -> Result<rules::Rules, String> {
-    match fs::read_to_string(path) {
-        Ok(t) => rules::parse(&t).map_err(|e| format!("{}: {e}", path.display())),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(rules::Rules::default()),
-        Err(e) => Err(format!("{}: {e}", path.display())),
-    }
+    let mut r = match fs::read_to_string(path) {
+        Ok(t) => rules::parse(&t).map_err(|e| format!("{}: {e}", path.display()))?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => rules::Rules::default(),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    r.declared = crate::declared::load();
+    Ok(r)
 }
 
 pub fn write_atomic(path: &Path, text: &str, mode: u32) -> io::Result<()> {

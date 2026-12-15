@@ -49,6 +49,11 @@ fn lang() -> String {
         .unwrap_or_default()
 }
 
+/// Whether the user reads French (the texts that come with their translation, as the declarations of the applications)
+pub fn french() -> bool {
+    lang().starts_with("fr")
+}
+
 fn table() -> &'static HashMap<String, String> {
     static T: OnceLock<HashMap<String, String>> = OnceLock::new();
     T.get_or_init(|| if lang().starts_with("fr") { parse(FR) } else { HashMap::new() })

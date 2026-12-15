@@ -18,6 +18,7 @@ chmod 755 "$TMP"
 export FILI_FIREWALL_PIN=/sys/fs/bpf/fili-firewall-bench
 export FILI_FIREWALL_AGENTS="$TMP/agent-session"
 export FILI_FIREWALL_ROOT_RULES="$TMP/rules.toml"
+export FILI_FIREWALL_DECLARED="$TMP/declared"
 export FILI_FIREWALL_SUDO=none
 export LC_ALL=C
 WAN=1.1.1.1
@@ -52,6 +53,13 @@ allow = "all"
 [apps."$TMP/py-none"]
 allow = "none"
 RULES
+
+# What the applications declare (declared.rs): socat, a program of /usr, declares no network; a declaration for a
+# program outside /usr counts for nothing
+mkdir -m 755 "$TMP/declared"
+printf 'allow = "none"\nwhy = "bench"\n' > "$TMP/declared/socat.toml"
+printf 'allow = "none"\nwhy = "bench"\nprogram = "%s"\n' "$TMP/own-bash" > "$TMP/declared/own-bash.toml"
+SOCAT=$(command -v socat || true)
 
 PASS=0
 FAIL=0
@@ -111,6 +119,19 @@ cp /usr/bin/bash "$TMP/net-none.new" && mv "$TMP/net-none.new" "$TMP/net-none"
 expect refused "after an update and refresh" "$(run user "$TMP/net-none" -c "$(tcp $WAN 443)")"
 
 # The modes: what a program without a rule may do (the entry of key 0); the rules stay the same in each
+# Declared by the application: applied below the user's rules
+if [ -n "$SOCAT" ]; then
+	expect refused "declared none (socat)" "$(run user "$SOCAT" -u /dev/null TCP:$WAN:443,connect-timeout=3)"
+	printf '\n[apps."%s"]\nallow = "all"\n' "$SOCAT" >> "$TMP/rules.toml"
+	"$ENGINE" refresh
+	expect allowed "declared none, user rule all" "$(run user "$SOCAT" -u /dev/null TCP:$WAN:443,connect-timeout=3)"
+	sed -i '/^\[apps\."[^"]*socat"\]/,+1d' "$TMP/rules.toml"
+	"$ENGINE" refresh
+	expect refused "declared none again, user rule removed" "$(run user "$SOCAT" -u /dev/null TCP:$WAN:443,connect-timeout=3)"
+else
+	echo "skip  declared rules: no socat"
+fi
+expect allowed "declared outside /usr: ignored" "$(run user "$TMP/own-bash" -c "$(tcp $WAN 443)")"
 mode() { sed -i "s/^mode = .*/mode = \"$1\"/" "$TMP/rules.toml" && "$ENGINE" refresh; }
 mode strict
 expect refused "strict, no rule" "$(run user /usr/bin/bash -c "$(tcp $WAN 443)")"

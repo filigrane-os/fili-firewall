@@ -4,6 +4,7 @@
 pub mod apps;
 pub mod bpf;
 pub mod btf;
+pub mod declared;
 pub mod engine;
 pub mod i18n;
 pub mod ident;

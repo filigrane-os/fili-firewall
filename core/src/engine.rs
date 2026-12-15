@@ -237,9 +237,15 @@ pub fn sync(r: &rules::Rules) -> io::Result<Vec<String>> {
             Err(_) => missing.push(path.clone()),
         }
     }
+    // What the applications declare, for the programs the user gave no rule (found only: nothing is kept for later)
+    for (path, rule) in r.declared.iter().filter(|(p, _)| !r.apps.contains_key(*p)) {
+        if let Ok(id) = ident::of(Path::new(path)) {
+            want.push((progs::key(id.dev, id.ino), progs::value(rule.allow.kernel(), id.generation.unwrap_or(progs::ANY))));
+        }
+    }
     // The sessions of the agents: a mark, not a rule (what they run is asked in medium), unless the user wrote one
     for path in agent_sessions() {
-        if r.apps.contains_key(&path) {
+        if r.apps.contains_key(&path) || r.declared.contains_key(&path) {
             continue;
         }
         if let Ok(id) = ident::of(Path::new(&path)) {
@@ -249,7 +255,7 @@ pub fn sync(r: &rules::Rules) -> io::Result<Vec<String>> {
     // Allowed once: while the program runs, unless a rule says otherwise
     let mut kept = Vec::new();
     for path in once_list() {
-        if r.apps.contains_key(&path) {
+        if r.apps.contains_key(&path) || r.declared.contains_key(&path) {
             continue;
         }
         let Ok(id) = ident::of(Path::new(&path)) else { continue };

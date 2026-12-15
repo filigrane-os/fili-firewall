@@ -19,6 +19,7 @@ const USAGE: &str = "usage: fili-firewall-engine VERB
   mode [light|medium|strict]                    show or change the mode
   refusals [--days N] [--json]                  refused connections, per program
   status [--json]                               whether the engine is in the kernel
+  declared check FILE...                        check declarations of applications (shell/firewall/*.toml)
   watch                                         notify refusals, follow package updates (started at login)
 root:
   load [--cgroup PATH]   unload   apply   tighten   refresh   once PATH";
@@ -37,7 +38,9 @@ fn need_root() -> Result<(), String> {
 fn stdin_rules() -> Result<rules::Rules, String> {
     let mut text = String::new();
     io::stdin().take(1 << 20).read_to_string(&mut text).map_err(|e| e.to_string())?;
-    rules::parse(&text)
+    let mut r = rules::parse(&text)?;
+    r.declared = fili_firewall::declared::load();
+    Ok(r)
 }
 
 fn install(new: &rules::Rules) -> Result<(), String> {
@@ -194,15 +197,21 @@ fn rule_verb(args: &[String]) -> Result<(), String> {
                 if r.apps.contains_key(what.as_str()) { Ok(what.clone()) } else { Err(tr("{} has no rule", &[what])) }
             })?;
             if r.apps.remove(&path).is_none() {
+                if r.declared.contains_key(&path) {
+                    return Err(tr("{}: its application declares this rule; give it one of yours to change it", &[&path]));
+                }
                 return Err(tr("{} has no rule", &[&path]));
             }
             save(&r)
         }
         [v, rest @ ..] if v == "list" => {
             let json = matches!(rest, [f] if f == "--json");
+            // The user's rules, then what the applications declare for the other programs (origin "package")
+            let mut all = r.declared.clone();
+            all.retain(|p, _| !r.apps.contains_key(p));
+            all.extend(r.apps.clone());
             if json {
-                let items: Vec<String> = r
-                    .apps
+                let items: Vec<String> = all
                     .iter()
                     .map(|(p, x)| {
                         format!(
@@ -220,8 +229,11 @@ fn rule_verb(args: &[String]) -> Result<(), String> {
                 println!("{{\"mode\":{},\"rules\":[{}]}}", json_string(r.mode.name()), items.join(","));
             } else {
                 println!("{}", tr("mode: {}", &[r.mode.name()]));
-                for (p, x) in &r.apps {
-                    let note = if x.note.is_empty() { String::new() } else { format!("  ({})", x.note) };
+                for (p, x) in &all {
+                    let mut note = if x.note.is_empty() { String::new() } else { format!("  ({})", x.note) };
+                    if x.origin == "package" {
+                        note = format!("  [{}]{note}", tr("declared by the application", &[]));
+                    }
                     println!("{:5} {} — {}{note}", x.allow.name(), apps::name_of(p, &launchers), p);
                 }
             }
@@ -329,6 +341,19 @@ fn main() -> ExitCode {
         "mode" => mode_verb(rest),
         "refusals" => refusals_verb(rest),
         "status" => status_verb(rest),
+        "declared" => match rest {
+            [v, files @ ..] if v == "check" && !files.is_empty() => {
+                let mut bad = Vec::new();
+                for f in files {
+                    match fili_firewall::declared::check(Path::new(f)) {
+                        Ok(d) => println!("ok {f}: {} {}", d.allow.name(), d.program),
+                        Err(e) => bad.push(e),
+                    }
+                }
+                if bad.is_empty() { Ok(()) } else { Err(bad.join("\n")) }
+            }
+            _ => Err(USAGE.into()),
+        },
         "watch" if rest.is_empty() => watch::run().map_err(|e| e.to_string()),
         "-h" | "--help" | "help" => {
             println!("{USAGE}");

@@ -98,14 +98,15 @@ ApplicationWindow {
         confirm.open();
     }
     function setRule(program, allow, note) {
-        const known = rules.some(r => r.program === program);
+        // A rule its application declares is not the user's yet: theirs is added beside it
+        const known = rules.some(r => r.program === program && r.origin !== "package");
         const args = ["rule", known ? "set" : "add", program, allow];
         if (note !== undefined)
             args.push("--note", note);
         run(Fili.tr("%1: %2").replace("%1", nameOf(program)).replace("%2", verdict(allow).label), "engine", args);
     }
     function removeRule(program) {
-        if (!rules.some(r => r.program === program))
+        if (!rules.some(r => r.program === program && r.origin !== "package"))
             return;
         confirmThen(Fili.tr("Delete the rule of %1?").replace("%1", nameOf(program)),
             Fili.tr("The program goes back to what the mode gives it: in light mode, everywhere. Removing a refusal asks for the password."),
@@ -231,7 +232,7 @@ ApplicationWindow {
         // `new-rule [PATH]`: the sheet of a new rule, for this program when given
         "new-rule": { on: () => !win.busy, run: arg => arg !== "" ? addSheet.openFor(arg) : win.newRule() },
         "edit-rule": { on: () => win.selectedRule !== null, run: () => details.focusVerdict() },
-        "delete-rule": { on: () => !win.busy && win.selectedRule !== null, run: () => win.removeRule(win.selectedProgram) },
+        "delete-rule": { on: () => !win.busy && win.selectedRule !== null && win.selectedRule.origin !== "package", run: () => win.removeRule(win.selectedProgram) },
         "open-port": { on: () => !win.busy && win.incoming !== null && win.incoming.available, run: () => { win.setPage("ports"); portSheet.openNew(); } },
         "modes": { on: () => true, run: () => modesSheet.open() },
         "settings": { on: () => true, run: () => Fili.openSettings() },

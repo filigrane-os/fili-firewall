@@ -326,16 +326,27 @@ const IN_CLOSE_WRITE: u32 = 0x8;
 const IN_MOVED_TO: u32 = 0x80;
 const IN_CREATE: u32 = 0x100;
 const IN_ATTRIB: u32 = 0x4;
+const IN_DELETE: u32 = 0x200;
 
 fn root_rules() -> rules::Rules {
-    fs::read_to_string(crate::root::root_rules_path()).ok().and_then(|t| rules::parse(&t).ok()).unwrap_or_default()
+    crate::root::read_rules(Path::new(&crate::root::root_rules_path())).unwrap_or_default()
 }
 
-// (descriptor of the watch, file name) of every program with a rule, plus the rules file of root itself
+// (descriptor of the watch, file name) of every program with a rule or a declaration, plus the rules file of root itself;
+// the folder of the declarations is watched whole (name ""): an application installed or removed changes them
 fn watch_folders(fd: RawFd, r: &rules::Rules) -> Vec<(i32, String)> {
     let mut out = Vec::new();
     let root = crate::root::root_rules_path();
-    for path in r.apps.keys().map(String::as_str).chain(std::iter::once(root.as_str())) {
+    let declared = crate::declared::dir();
+    if let Ok(c) = std::ffi::CString::new(declared.as_os_str().as_encoded_bytes()) {
+        // SAFETY: a valid descriptor and path
+        let wd =
+            unsafe { libc::inotify_add_watch(fd, c.as_ptr(), IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE | IN_ATTRIB | IN_DELETE) };
+        if wd >= 0 {
+            out.push((wd, String::new()));
+        }
+    }
+    for path in r.apps.keys().chain(r.declared.keys()).map(String::as_str).chain(std::iter::once(root.as_str())) {
         let p = Path::new(path);
         let (Some(dir), Some(name)) = (p.parent(), p.file_name()) else { continue };
         let Ok(c) = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()) else { continue };
@@ -453,7 +464,7 @@ pub fn run() -> io::Result<()> {
                         let wd = i32::from_ne_bytes(buf[at..at + 4].try_into().unwrap());
                         let nlen = u32::from_ne_bytes(buf[at + 12..at + 16].try_into().unwrap()) as usize;
                         let name = String::from_utf8_lossy(&buf[at + 16..at + 16 + nlen]).trim_end_matches('\0').to_string();
-                        if watched.iter().any(|(w, n)| *w == wd && *n == name) {
+                        if watched.iter().any(|(w, n)| *w == wd && (*n == name || n.is_empty())) {
                             pending = Some(Instant::now());
                         }
                         at += 16 + nlen;

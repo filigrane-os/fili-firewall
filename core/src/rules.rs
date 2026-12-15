@@ -79,7 +79,7 @@ impl Verdict {
 pub struct Rule {
     pub allow: Verdict,
     pub note: String,
-    pub origin: String, // "written" or "asked"
+    pub origin: String, // "written", "asked", or "package" (declared by the application, declared.rs; never in a file)
     pub date: String,   // YYYY-MM-DD
 }
 
@@ -87,11 +87,13 @@ pub struct Rule {
 pub struct Rules {
     pub mode: Mode,
     pub apps: BTreeMap<String, Rule>,
+    // What the applications declare (declared.rs): below `apps`, never written to a rules file
+    pub declared: BTreeMap<String, Rule>,
 }
 
 impl Default for Rules {
     fn default() -> Rules {
-        Rules { mode: Mode::Light, apps: BTreeMap::new() }
+        Rules { mode: Mode::Light, apps: BTreeMap::new(), declared: BTreeMap::new() }
     }
 }
 
@@ -135,6 +137,13 @@ fn quote(s: &str) -> String {
     }
     out.push('"');
     out
+}
+
+/// The quoted value after `key =`, with nothing but a comment after it
+pub fn value(s: &str) -> Result<String, String> {
+    let (value, rest) = string(s.trim_start())?;
+    end(rest)?;
+    Ok(value)
 }
 
 // Nothing but a comment (or nothing) may follow a value
@@ -277,9 +286,9 @@ pub fn write(r: &Rules) -> String {
     s
 }
 
-// What a program may do under these rules
+// What a program may do under these rules: the user's rule, else what its application declares, else the mode
 pub fn effective(r: &Rules, path: &str) -> Verdict {
-    r.apps.get(path).map_or(r.mode.default_verdict(), |rule| rule.allow)
+    r.apps.get(path).or_else(|| r.declared.get(path)).map_or(r.mode.default_verdict(), |rule| rule.allow)
 }
 
 // The first thing `new` allows that `old` did not, if any. Notes, dates and origins are free to change
@@ -287,7 +296,7 @@ pub fn widening(old: &Rules, new: &Rules) -> Option<String> {
     if new.mode < old.mode {
         return Some(format!("mode {} → {}", old.mode.name(), new.mode.name()));
     }
-    for path in old.apps.keys().chain(new.apps.keys()) {
+    for path in old.apps.keys().chain(new.apps.keys()).chain(old.declared.keys()).chain(new.declared.keys()) {
         let (a, b) = (effective(old, path), effective(new, path));
         if b < a {
             return Some(format!("{path}: {} → {}", a.name(), b.name()));
