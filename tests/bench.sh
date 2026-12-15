@@ -77,6 +77,7 @@ tcp() { echo "exec 3<>/dev/tcp/$1/$2; true"; }
 mkdir "$CG" || exit 1
 # Before loading, the copies go out: a refusal later is the engine's
 expect allowed "before loading, net-none" "$(run user "$TMP/net-none" -c "$(tcp $WAN 443)")"
+expect allowed "before loading, name lookup" "$(run user "$TMP/net-none" -c 'getent ahosts example.org >/dev/null || echo "Operation not permitted (getent failed)" >&2; true')"
 
 "$ENGINE" load --cgroup "$CG" || { echo "bench: the engine did not load" >&2; exit 1; }
 "$ENGINE" status
@@ -85,7 +86,7 @@ expect refused "TCP to the internet, rule none" "$(run user "$TMP/net-none" -c "
 expect refused "IPv6 TCP, rule none" "$(run user "$TMP/net-none" -c "$(tcp 2606:4700:4700::1111 443)")"
 expect refused "UDP connect, rule none" "$(run user "$TMP/net-none" -c "exec 3<>/dev/udp/$WAN/53; true")"
 expect refused "UDP sendto, rule none" "$(run user "$TMP/py-none" -c "import socket; socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b'x', ('$WAN', 53))")"
-expect refused "name lookup by a child (getent)" "$(run user "$TMP/net-none" -c 'getent ahosts example.org || echo "Operation not permitted (getent failed)"; true')"
+expect refused "name lookup by a child (getent)" "$(run user "$TMP/net-none" -c 'getent ahosts example.org || echo "Operation not permitted (getent failed)" >&2; true')"
 expect refused "inherited: bash started by net-none" "$(run user "$TMP/net-none" -c "/usr/bin/bash -c '$(tcp $WAN 443)'; true")"
 expect allowed "loopback, rule none" "$(run user "$TMP/net-none" -c "$(tcp 127.0.0.1 9)")"
 expect allowed "IPv6 loopback, rule none" "$(run user "$TMP/net-none" -c "$(tcp ::1 9)")"
