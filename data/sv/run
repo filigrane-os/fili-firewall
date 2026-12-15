@@ -1,0 +1,6 @@
+#!/bin/sh
+# Douane: its programs are loaded in the kernel with the rules of /etc/filigrane/fili-firewall.toml, then nothing runs.
+# If loading fails nothing is filtered, and Douane says so in red.
+PATH=/usr/local/bin:$PATH
+fili-firewall-engine load || echo "fili-firewall: not loaded, outgoing connections are not filtered" >&2
+exec pause

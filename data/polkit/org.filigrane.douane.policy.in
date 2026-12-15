@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!-- Douane (fili-firewall): the rules for outgoing connections. pkexec picks the action by the first argument.
+     Refusing more (`tighten`) and reading the rules again (`refresh`) need no password: they can only take away.
+     Allowing more (`apply`) asks an administrator, remembered for a few minutes. -->
+<policyconfig>
+  <vendor>Filigrane</vendor>
+  <vendor_url>https://github.com/filigrane-os</vendor_url>
+  <action id="org.filigrane.douane.apply">
+    <description>Allow a program more network access</description>
+    <description xml:lang="fr">Donner plus d’accès au réseau à un programme</description>
+    <message>Authentication is required to let a program reach more of the network</message>
+    <message xml:lang="fr">Une authentification est nécessaire pour ouvrir le réseau à un programme</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">@BINDIR@/fili-firewall-engine</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">apply</annotate>
+  </action>
+  <action id="org.filigrane.douane.tighten">
+    <description>Refuse a program network access</description>
+    <description xml:lang="fr">Refuser le réseau à un programme</description>
+    <message>Douane refuses more</message>
+    <message xml:lang="fr">Douane refuse davantage</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">@BINDIR@/fili-firewall-engine</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">tighten</annotate>
+  </action>
+  <action id="org.filigrane.douane.refresh">
+    <description>Read the network rules again</description>
+    <description xml:lang="fr">Relire les règles réseau</description>
+    <message>Douane reads its rules again</message>
+    <message xml:lang="fr">Douane relit ses règles</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">@BINDIR@/fili-firewall-engine</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">refresh</annotate>
+  </action>
+</policyconfig>

@@ -1,0 +1,147 @@
+// The engine in the kernel: loading the four programs on the root cgroup, the rules map they read, the ring buffer of
+// refusals, and keeping the map in step with the rules root installed. Everything is pinned under /sys/fs/bpf/fili-firewall:
+// removing that folder detaches it all. Run as root, once at boot (runit service `fili-firewall`), then after each change of
+// the rules; nothing of ours stays running as root.
+use crate::{bpf, btf, ident, progs, rules};
+use std::{
+    ffi::CString,
+    fs, io, mem,
+    os::unix::fs::PermissionsExt,
+    os::unix::io::{AsRawFd, OwnedFd},
+    path::Path,
+};
+
+pub const BPFFS: &str = "/sys/fs/bpf";
+pub const ROOT_CGROUP: &str = "/sys/fs/cgroup";
+pub const RULES_ENTRIES: u32 = rules::MAX_RULES as u32 * 2;
+pub const EVENTS_SIZE: u32 = 64 * 1024;
+
+const PROG_SOCK_ADDR: u32 = 18;
+const INET4_CONNECT: u32 = 10;
+const INET6_CONNECT: u32 = 11;
+const UDP4_SENDMSG: u32 = 14;
+const UDP6_SENDMSG: u32 = 15;
+
+// Where the engine is pinned; tests use another folder and attach to a cgroup of their own
+pub fn pin_dir() -> String {
+    std::env::var("FILI_FIREWALL_PIN").unwrap_or_else(|_| format!("{BPFFS}/fili-firewall"))
+}
+pub fn rules_pin() -> String {
+    format!("{}/rules", pin_dir())
+}
+pub fn events_pin() -> String {
+    format!("{}/events", pin_dir())
+}
+
+fn step<T>(what: &str, r: io::Result<T>) -> io::Result<T> {
+    r.map_err(|e| io::Error::new(e.kind(), format!("{what}: {e}")))
+}
+
+fn mount_bpffs() -> io::Result<()> {
+    const BPF_FS_MAGIC: i64 = 0xcafe4a11;
+    let path = CString::new(BPFFS)?;
+    // SAFETY: statfs fills the zeroed structure; mount reads constant strings
+    unsafe {
+        let mut s: libc::statfs = mem::zeroed();
+        if libc::statfs(path.as_ptr(), &mut s) == 0 && s.f_type as i64 == BPF_FS_MAGIC {
+            return Ok(());
+        }
+        let flags = libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
+        if libc::mount(c"bpf".as_ptr(), path.as_ptr(), c"bpf".as_ptr(), flags, c"mode=0755".as_ptr().cast()) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+// Loads and attaches everything, then fills the map. Whatever fails, nothing stays behind
+pub fn load(cgroup: &str, r: &rules::Rules) -> io::Result<Vec<String>> {
+    step(BPFFS, mount_bpffs())?;
+    unload()?;
+    let done = attach(cgroup).and_then(|()| sync(r));
+    if done.is_err() {
+        let _ = unload();
+    }
+    done
+}
+
+fn attach(cgroup: &str) -> io::Result<()> {
+    let fields = btf::fields().map_err(io::Error::other)?;
+    let group = step(cgroup, fs::File::open(cgroup))?;
+    let dir = pin_dir();
+    step(&dir, fs::create_dir(&dir))?;
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755))?;
+    let rules = step("rules map", bpf::map(bpf::HASH, 16, 8, RULES_ENTRIES, "fw_rules"))?;
+    let events = step("events", bpf::map(bpf::RINGBUF, 0, 0, EVENTS_SIZE, "fw_events"))?;
+    for (name, family, at) in [
+        ("connect4", 4, INET4_CONNECT),
+        ("connect6", 6, INET6_CONNECT),
+        ("sendmsg4", 4, UDP4_SENDMSG),
+        ("sendmsg6", 6, UDP6_SENDMSG),
+    ] {
+        let code = progs::program(family, &fields, rules.as_raw_fd(), events.as_raw_fd());
+        let prog = bpf::load(name, PROG_SOCK_ADDR, at, &code)?;
+        // The pin keeps the link, the link keeps the program; removing the pin detaches it
+        let link = step(name, bpf::link(&prog, group.as_raw_fd(), at))?;
+        step(name, bpf::pin(&link, &format!("{dir}/{name}")))?;
+    }
+    step("rules map", bpf::pin(&rules, &rules_pin()))?;
+    fs::set_permissions(rules_pin(), fs::Permissions::from_mode(0o600))?;
+    // The ring buffer: read by the watcher of the user (`fili-firewall-engine watch`), who moves its read position
+    step("events", bpf::pin(&events, &events_pin()))?;
+    fs::set_permissions(events_pin(), fs::Permissions::from_mode(0o666))
+}
+
+pub fn unload() -> io::Result<()> {
+    let dir = pin_dir();
+    if !Path::new(&dir).exists() {
+        return Ok(());
+    }
+    step(&dir, fs::remove_dir_all(&dir))
+}
+
+pub fn loaded() -> bool {
+    ["connect4", "connect6", "sendmsg4", "sendmsg6", "rules", "events"]
+        .iter()
+        .all(|n| Path::new(&format!("{}/{n}", pin_dir())).exists())
+}
+
+fn rules_map() -> io::Result<OwnedFd> {
+    step("rules map", bpf::get(&rules_pin(), 0))
+}
+
+// Puts the rules in the map: every program found on disk, under its device and inode. Returns the paths not found (a
+// program removed, or not installed yet: the rule stays in the file and comes back with it)
+pub fn sync(r: &rules::Rules) -> io::Result<Vec<String>> {
+    let map = rules_map()?;
+    let mut want: Vec<([u8; 16], [u8; 8])> = Vec::new();
+    let mut missing = Vec::new();
+    for (path, rule) in &r.apps {
+        match ident::of(Path::new(path)) {
+            Ok(id) => {
+                want.push((progs::key(id.dev, id.ino), progs::value(rule.allow.kernel(), id.generation.unwrap_or(progs::ANY))))
+            }
+            Err(_) => missing.push(path.clone()),
+        }
+    }
+    for k in bpf::keys(&map, 16)? {
+        if !want.iter().any(|(w, _)| w[..] == k[..]) {
+            bpf::delete(&map, &k)?;
+        }
+    }
+    for (k, v) in &want {
+        bpf::update(&map, k, v)?;
+    }
+    Ok(missing)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn keys_and_values_have_the_size_of_the_map() {
+        assert_eq!(crate::progs::key(1, 2).len(), 16);
+        assert_eq!(crate::progs::value(3, 4).len(), 8);
+        assert!(super::RULES_ENTRIES.is_power_of_two());
+        assert!(super::EVENTS_SIZE.is_power_of_two());
+    }
+}

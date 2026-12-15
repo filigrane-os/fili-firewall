@@ -1,0 +1,23 @@
+# Douane (fili-firewall): what may go out to the network, program by program. For now one program, the engine
+# (`fili-firewall-engine`, libc only): it loads the rules in the kernel, edits them and tells about refusals. The window comes
+# with step 2 of docs/plan.md.
+[package]
+name = "fili-firewall"
+version = "0.1.0"
+edition = "2024"
+description = "Douane (fili-firewall): what each program may send to the network"
+license = "GPL-3.0-or-later"
+
+[[bin]]
+name = "fili-firewall-engine"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2.191"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

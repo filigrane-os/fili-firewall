@@ -1,0 +1,112 @@
+#!/bin/sh
+# Douane in the real kernel, without touching the machine: the engine is attached to a cgroup of its own
+# (/sys/fs/cgroup/fili-firewall-bench), pinned in another folder, with rules in a temporary file. Only the processes this
+# script puts in that cgroup are filtered. Run as root through sudo, by `sudo make bench` (the tests run as the user who
+# called sudo: services of the system, below uid 1000, are never filtered).
+#
+#   sudo sh tests/bench.sh target/release/fili-firewall-engine
+set -u
+ENGINE=$(realpath "${1:?usage: bench.sh ENGINE}")
+[ "$(id -u)" = 0 ] || { echo "bench: run as root (sudo make bench)" >&2; exit 2; }
+USER_ID=${SUDO_UID:-}
+GROUP_ID=${SUDO_GID:-}
+[ -n "$USER_ID" ] && [ "$USER_ID" -ge 1000 ] || { echo "bench: start it with sudo from your own account" >&2; exit 2; }
+
+CG=/sys/fs/cgroup/fili-firewall-bench
+TMP=$(mktemp -d /tmp/fili-firewall-bench.XXXXXX)
+chmod 755 "$TMP"
+export FILI_FIREWALL_PIN=/sys/fs/bpf/fili-firewall-bench
+export FILI_FIREWALL_ROOT_RULES="$TMP/rules.toml"
+export FILI_FIREWALL_SUDO=none
+export LC_ALL=C
+WAN=1.1.1.1
+GATEWAY=$(ip -4 route show default | awk '{print $3; exit}')
+
+cleanup() {
+	"$ENGINE" unload
+	[ -d "$CG" ] && rmdir "$CG"
+	rm -rf "$TMP"
+}
+trap cleanup EXIT INT TERM
+
+# Programs of their own: copies have their own inode, so a rule on a copy touches nothing else
+for name in none lan all; do cp /usr/bin/bash "$TMP/net-$name"; done
+cp /usr/bin/python3 "$TMP/py-none"
+cat > "$TMP/rules.toml" <<RULES
+mode = "light"
+
+[apps."$TMP/net-none"]
+allow = "none"
+
+[apps."$TMP/net-lan"]
+allow = "lan"
+
+[apps."$TMP/net-all"]
+allow = "all"
+
+[apps."$TMP/py-none"]
+allow = "none"
+RULES
+
+PASS=0
+FAIL=0
+# run AS_USER COMMAND...: in the test cgroup, as the user; prints the error output
+run() {
+	as=$1
+	shift
+	if [ "$as" = user ]; then
+		timeout 6 sh -c 'echo $$ > "$0/cgroup.procs" && exec "$@"' "$CG" chpst -u ":$USER_ID:$GROUP_ID" "$@" 2>&1 >/dev/null
+	else
+		timeout 6 sh -c 'echo $$ > "$0/cgroup.procs" && exec "$@"' "$CG" "$@" 2>&1 >/dev/null
+	fi
+}
+refused() { case "$1" in *"Operation not permitted"* | *PermissionError*) return 0 ;; esac; return 1; }
+expect() {
+	want=$1 what=$2 out=$3
+	if refused "$out"; then got=refused; else got=allowed; fi
+	if [ "$got" = "$want" ]; then
+		PASS=$((PASS + 1))
+		echo "ok    $what: $got"
+	else
+		FAIL=$((FAIL + 1))
+		echo "FAIL  $what: $got, expected $want  [$out]"
+	fi
+}
+tcp() { echo "exec 3<>/dev/tcp/$1/$2; true"; }
+
+mkdir "$CG" || exit 1
+# Before loading, the copies go out: a refusal later is the engine's
+expect allowed "before loading, net-none" "$(run user "$TMP/net-none" -c "$(tcp $WAN 443)")"
+
+"$ENGINE" load --cgroup "$CG" || { echo "bench: the engine did not load" >&2; exit 1; }
+"$ENGINE" status
+
+expect refused "TCP to the internet, rule none" "$(run user "$TMP/net-none" -c "$(tcp $WAN 443)")"
+expect refused "IPv6 TCP, rule none" "$(run user "$TMP/net-none" -c "$(tcp 2606:4700:4700::1111 443)")"
+expect refused "UDP connect, rule none" "$(run user "$TMP/net-none" -c "exec 3<>/dev/udp/$WAN/53; true")"
+expect refused "UDP sendto, rule none" "$(run user "$TMP/py-none" -c "import socket; socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b'x', ('$WAN', 53))")"
+expect refused "name lookup by a child (getent)" "$(run user "$TMP/net-none" -c 'getent ahosts example.org || echo "Operation not permitted (getent failed)"; true')"
+expect refused "inherited: bash started by net-none" "$(run user "$TMP/net-none" -c "/usr/bin/bash -c '$(tcp $WAN 443)'; true")"
+expect allowed "loopback, rule none" "$(run user "$TMP/net-none" -c "$(tcp 127.0.0.1 9)")"
+expect allowed "IPv6 loopback, rule none" "$(run user "$TMP/net-none" -c "$(tcp ::1 9)")"
+expect allowed "root is not filtered" "$(run root "$TMP/net-none" -c "$(tcp $WAN 443)")"
+expect allowed "no rule" "$(run user /usr/bin/bash -c "$(tcp $WAN 443)")"
+expect allowed "rule all" "$(run user "$TMP/net-all" -c "$(tcp $WAN 443)")"
+expect refused "internet, rule lan" "$(run user "$TMP/net-lan" -c "$(tcp $WAN 443)")"
+if [ -n "$GATEWAY" ]; then
+	expect allowed "local network ($GATEWAY), rule lan" "$(run user "$TMP/net-lan" -c "$(tcp "$GATEWAY" 53)")"
+fi
+# A child with a wider rule stays refused: the strictest verdict of the line wins
+expect refused "rule all under rule none" "$(run user "$TMP/net-none" -c "$TMP/net-all -c '$(tcp $WAN 443)'; true")"
+
+# A package update: a new file takes the place of the old one; after refresh it is recognised again
+cp /usr/bin/bash "$TMP/net-none.new" && mv "$TMP/net-none.new" "$TMP/net-none"
+"$ENGINE" refresh
+expect refused "after an update and refresh" "$(run user "$TMP/net-none" -c "$(tcp $WAN 443)")"
+
+"$ENGINE" unload
+[ -e "$FILI_FIREWALL_PIN" ] && { FAIL=$((FAIL + 1)); echo "FAIL  unload left $FILI_FIREWALL_PIN"; }
+expect allowed "after unloading" "$(run user "$TMP/net-none" -c "$(tcp $WAN 443)")"
+
+echo "$PASS passed, $FAIL failed"
+[ "$FAIL" = 0 ]

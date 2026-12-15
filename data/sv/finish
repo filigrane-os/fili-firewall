@@ -1,0 +1,3 @@
+#!/bin/sh
+PATH=/usr/local/bin:$PATH
+exec fili-firewall-engine unload

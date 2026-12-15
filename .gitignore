@@ -1,0 +1,4 @@
+target/
+.qmlls.ini
+__pycache__/
+.cache/

@@ -1,0 +1,23 @@
+{
+  "{} was refused the network": "{} n’a pas eu accès au réseau",
+  "Douane blocked its connection, as its rule says. Change the rule: fili-firewall rule set {}": "Douane a bloqué sa connexion, comme le veut sa règle. Changer la règle : fili-firewall rule set {}",
+  "not authorised": "non autorisé",
+  "the change was not applied": "le changement n’a pas été appliqué",
+  "this verb is for root (the service, or pkexec)": "ce verbe est réservé à root (le service, ou pkexec)",
+  "Douane is in the kernel: {} rules": "Douane est dans le noyau : {} règles",
+  "not found, kept for later: {}": "introuvable, gardée pour plus tard : {}",
+  "this allows more than before ({}): use apply": "cela autorise plus qu’avant ({}) : utiliser apply",
+  "no program found for {}": "aucun programme trouvé pour {}",
+  "{} runs scripts for other programs: give the rule to the application that starts it": "{} exécute les scripts d’autres programmes : donner la règle à l’application qui le lance",
+  "allow must be all, lan or none": "allow doit valoir all, lan ou none",
+  "{} already has a rule: use rule set": "{} a déjà une règle : utiliser rule set",
+  "{} has no rule: use rule add": "{} n’a pas de règle : utiliser rule add",
+  "{} has no rule": "{} n’a pas de règle",
+  "{}: {}": "{} : {}",
+  "mode: {}": "mode : {}",
+  "mode must be light, medium or strict": "le mode doit valoir light, medium ou strict",
+  "no refusal": "aucun refus",
+  "Douane is in the kernel": "Douane est dans le noyau",
+  "Douane is not in the kernel: nothing is filtered": "Douane n’est pas dans le noyau : rien n’est filtré",
+  "rules: {}": "règles : {}"
+}
