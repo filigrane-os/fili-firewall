@@ -16,6 +16,7 @@ pub const OBJ_GET: libc::c_int = 7;
 pub const LINK_CREATE: libc::c_int = 28;
 
 pub const HASH: u32 = 1;
+pub const LRU_HASH: u32 = 9;
 pub const RINGBUF: u32 = 27;
 
 // union bpf_attr, filled by offset
@@ -141,6 +142,7 @@ pub fn op(code: u8, dst: Reg, src: Reg, off: i16, imm: i32) -> u64 {
 pub enum Cond {
     Always,
     Eq(Reg, i32),
+    Ne(Reg, i32),
     Lt(Reg, i32), // unsigned
     Eq32(Reg, i32),
     Ne32(Reg, i32),
@@ -244,6 +246,7 @@ impl Asm {
                     out.push(match *cond {
                         Cond::Always => op(0x05, 0, 0, off, 0),
                         Cond::Eq(r, v) => op(0x15, r, 0, off, v),
+                        Cond::Ne(r, v) => op(0x55, r, 0, off, v),
                         Cond::Lt(r, v) => op(0xa5, r, 0, off, v),
                         Cond::Eq32(r, v) => op(0x16, r, 0, off, v),
                         Cond::Ne32(r, v) => op(0x56, r, 0, off, v),

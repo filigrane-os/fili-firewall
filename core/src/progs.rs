@@ -4,6 +4,9 @@
 //   - its executable and those of its parents, up to DEPTH: does any of them have a rule? The strictest one wins, so a
 //     refusal is inherited by every program started below it and never widened by a child (`curl` run by a refused
 //     application stays refused, even when `curl` alone is allowed);
+//   - none of them has one: the mode decides, through the entry of key 0 (device 0, inode 0: never a file) that `sync`
+//     writes, its verdict then a flag. Light and medium allow, strict refuses; in medium the first connection of each
+//     program since boot is announced (one event with the verdict ALL; the map `seen` keeps who was announced);
 //   - the address: loopback is always allowed (local IPC needs it); with "local network only", the local ranges too.
 // Refused: the system call fails with EPERM, and one event goes to the ring buffer (who, which family and port; never the
 // address). Nothing is kept per process: the walk is redone at each connection, a few dozen reads of kernel memory.
@@ -20,6 +23,11 @@ pub const LAN: u32 = 2;
 pub const NONE: u32 = 3;
 // Rule value: the verdict, then the generation of the file (or ANY when the file system has none we can read)
 pub const ANY: u32 = u32::MAX;
+// The entry of the mode, for the programs without a rule: its verdict, then ANNOUNCE or 0
+pub const DEFAULT_KEY: [u8; 16] = [0; 16];
+pub const ANNOUNCE: u32 = 1;
+// Event.unruled: the verdict came from the mode, not from a rule
+pub const UNRULED: u32 = 1;
 
 // Rule key: superblock device (kernel encoding), padding, inode
 pub fn key(dev: u32, ino: u64) -> [u8; 16] {
@@ -42,10 +50,10 @@ pub struct Event {
     pub pid: u32,
     pub uid: u32,
     pub verdict: u32,
-    pub family: u32, // 4 or 6
-    pub port: u32,   // network order in the low 16 bits
-    pub pad: u32,
-    pub ino: u64, // the program itself
+    pub family: u32,  // 4 or 6
+    pub port: u32,    // network order in the low 16 bits
+    pub unruled: u32, // UNRULED: no rule on the chain, the mode decided
+    pub ino: u64,     // the program itself
     pub dev: u32,
     pub generation: u32,
     pub comm: [u8; 16],
@@ -77,6 +85,7 @@ const CURRENT_COMM: i32 = 16;
 const CURRENT_TASK: i32 = 35;
 const READ_KERNEL: i32 = 113;
 const RINGBUF_OUTPUT: i32 = 130;
+const UPDATE: i32 = 2;
 
 // Stack
 const KEY: i16 = -16; // device at -16, inode at -8
@@ -130,7 +139,15 @@ pub fn classify6(a: &mut Asm) {
     classify4(a);
 }
 
-pub fn program(family: u32, f: &Fields, rules: RawFd, events: RawFd) -> Vec<u64> {
+// One event: who (already in EVT), the family, the port and the name of the process
+fn emit(a: &mut Asm, family: u32, events: RawFd) {
+    a.store32_imm(FP, EVT + 12, family as i32);
+    a.load32(R1, R6, USER_PORT).store32(FP, EVT + 16, R1);
+    a.mov(R1, FP).add_imm(R1, (EVT + 40) as i32).mov_imm(R2, 16).call(CURRENT_COMM);
+    a.map(R1, events).mov(R2, FP).add_imm(R2, EVT as i32).mov_imm(R3, EVENT as i32).mov_imm(R4, 0).call(RINGBUF_OUTPUT);
+}
+
+pub fn program(family: u32, f: &Fields, rules: RawFd, events: RawFd, seen: RawFd) -> Vec<u64> {
     let mut a = Asm::new();
     a.mov(R6, R1);
     for i in 0..7 {
@@ -169,6 +186,24 @@ pub fn program(family: u32, f: &Fields, rules: RawFd, events: RawFd) -> Vec<u64>
             follow(&mut a, R7, R7, f.parent);
         }
     }
+    // No rule on the chain: the entry of the mode decides (none at all: allowed, as before the first sync)
+    a.load32(R1, FP, ACC).jump(Cond::Ne(R1, 0), "ruled");
+    a.zero64(FP, KEY).zero64(FP, KEY + 8);
+    a.map(R1, rules).mov(R2, FP).add_imm(R2, KEY as i32).call(LOOKUP);
+    a.jump(Cond::Eq(R0, 0), "allow");
+    a.load32(R1, R0, 0).store32(FP, ACC, R1);
+    a.store32_imm(FP, EVT + 20, UNRULED as i32);
+    a.load32(R1, R0, 4).jump(Cond::Ne32(R1, ANNOUNCE as i32), "ruled");
+    // Medium: the first connection of this program since boot is announced, once (key: the program itself)
+    a.load32(R1, FP, EVT + 32).store32(FP, KEY, R1);
+    a.load64(R1, FP, EVT + 24).store64(FP, KEY + 8, R1);
+    a.map(R1, seen).mov(R2, FP).add_imm(R2, KEY as i32).call(LOOKUP);
+    a.jump(Cond::Ne(R0, 0), "ruled");
+    a.zero64(FP, TMP);
+    a.map(R1, seen).mov(R2, FP).add_imm(R2, KEY as i32).mov(R3, FP).add_imm(R3, TMP as i32).mov_imm(R4, 0).call(UPDATE);
+    a.store32_imm(FP, EVT + 8, ALL as i32);
+    emit(&mut a, family, events);
+    a.label("ruled");
     a.load32(R1, FP, ACC).jump(Cond::Lt(R1, LAN as i32), "allow");
     a.store32(FP, EVT + 8, R1);
     if family == 4 {
@@ -183,10 +218,7 @@ pub fn program(family: u32, f: &Fields, rules: RawFd, events: RawFd) -> Vec<u64>
     a.label("lan").load32(R1, FP, ACC).jump(Cond::Eq(R1, LAN as i32), "allow");
     a.label("wan");
     // Refused: one event, then EPERM
-    a.store32_imm(FP, EVT + 12, family as i32);
-    a.load32(R1, R6, USER_PORT).store32(FP, EVT + 16, R1);
-    a.mov(R1, FP).add_imm(R1, (EVT + 40) as i32).mov_imm(R2, 16).call(CURRENT_COMM);
-    a.map(R1, events).mov(R2, FP).add_imm(R2, EVT as i32).mov_imm(R3, EVENT as i32).mov_imm(R4, 0).call(RINGBUF_OUTPUT);
+    emit(&mut a, family, events);
     a.mov_imm(R0, 0).exit();
     a.label("local");
     a.label("allow").mov_imm(R0, 1).exit();
@@ -308,7 +340,7 @@ mod tests {
     fn the_programs_assemble() {
         let f = Fields { parent: 1, tgid: 2, mm: 3, exe_file: 4, f_inode: 5, i_ino: 6, i_sb: 7, i_generation: 8, s_dev: 9 };
         for family in [4, 6] {
-            let code = program(family, &f, 3, 4);
+            let code = program(family, &f, 3, 4, 5);
             assert!(code.len() < 4096, "{}", code.len());
             assert_eq!(*code.last().unwrap(), 0x95);
         }

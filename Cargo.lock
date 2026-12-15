@@ -303,8 +303,8 @@ dependencies = [
 
 [[package]]
 name = "fili-ui"
-version = "0.39.0"
-source = "git+https://github.com/filigrane-os/fili-ui?tag=v0.39.0#0312a60f7270500eadf9556c4c68d017292b352d"
+version = "0.40.0"
+source = "git+https://github.com/filigrane-os/fili-ui?tag=v0.40.0#619adbef992064650bb7a7fd836005644d3fb701"
 dependencies = [
  "cxx",
  "cxx-qt",

@@ -1,12 +1,14 @@
 // The watcher of the user (`fili-firewall-engine watch`, started at login): it waits on the ring buffer of refusals, nothing
 // runs in between. For each refusal it adds one to the counts of the day (~/.local/state/filigrane/fili-firewall/refusals.tsv),
 // publishes a `fili-event` and, at most once per program per hour (per day in light mode), sends a notification: a refused
-// application looks broken otherwise. It also watches the folders of the programs that have a rule: a package update puts a
+// application looks broken otherwise. The mode decides for the programs without a rule: in medium their first connection is
+// announced once (Refuse, Local network only), in strict they are refused and asked (Allow, Local network only, Never); the
+// answer becomes a rule of origin "asked" (`fili-firewall-engine rule answer`), and allowing asks for the password. It also watches the folders of the programs that have a rule: a package update puts a
 // new file (a new inode) in place, and the kernel would no longer recognise the program; the watcher then asks root to read
 // the rules again (`refresh`, allowed without a password, it changes nothing but the map).
 use crate::{apps, bpf, engine, i18n::tr, progs, rules};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     env, fs, io,
     os::unix::io::{AsRawFd, RawFd},
     path::{Path, PathBuf},
@@ -150,8 +152,50 @@ fn mode() -> rules::Mode {
     fs::read_to_string(user_rules_path()).ok().and_then(|t| rules::parse(&t).ok()).map_or(rules::Mode::Light, |r| r.mode)
 }
 
+// A child in the background; a thread waits for it, so that none is left a zombie
 fn spawn(cmd: &str, args: &[&str]) {
-    let _ = Command::new(cmd).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    if let Ok(mut child) = Command::new(cmd).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+        std::thread::spawn(move || child.wait());
+    }
+}
+
+// The program a question is about: the process itself, or the first of its parents that is not an interpreter (a script
+// inherits the rule of the application that runs it). None when it already ended
+fn program_to_ask(pid: u32) -> Option<String> {
+    let mut pid = pid;
+    for _ in 0..progs::DEPTH {
+        let exe = fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+        let exe = exe.to_string_lossy().trim_end_matches(" (deleted)").to_string();
+        if !rules::is_interpreter(&exe) {
+            return Some(exe);
+        }
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        // pid (comm) state ppid ...: the name may hold spaces and brackets, the fields start after the last ')'
+        pid = stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()?;
+    }
+    None
+}
+
+// A notification with buttons, waited for in a thread: the button chosen (all, lan or none) becomes the rule of `path`
+fn ask(title: &str, body: &str, buttons: &[(&str, String)], path: &str) {
+    let Ok(exe) = env::current_exe() else { return };
+    let mut args: Vec<String> = ["-a", "Douane", "-i", "fili-firewall", "-u", "critical"].map(String::from).to_vec();
+    for (key, label) in buttons {
+        args.push("-A".into());
+        args.push(format!("{key}={label}"));
+    }
+    args.push(title.into());
+    args.push(body.into());
+    let path = path.to_string();
+    std::thread::spawn(move || {
+        let Ok(out) = Command::new("notify-send").args(&args).stdin(Stdio::null()).stderr(Stdio::null()).output() else {
+            return;
+        };
+        let choice = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if matches!(choice.as_str(), "all" | "lan" | "none") {
+            let _ = Command::new(exe).args(["rule", "answer", &path, &choice]).stdin(Stdio::null()).status();
+        }
+    });
 }
 
 fn json_string(s: &str) -> String {
@@ -171,9 +215,43 @@ fn json_string(s: &str) -> String {
 struct Notifier {
     last: HashMap<String, Instant>,
     launchers: Vec<apps::Launcher>,
+    // Programs whose first connection was announced (medium), kept across boots: announced.txt, one path per line
+    announced: BTreeSet<String>,
+}
+
+fn announced_path() -> PathBuf {
+    state_dir().join("announced.txt")
 }
 
 impl Notifier {
+    fn handle(&mut self, e: &progs::Event, counts: &mut Counts) {
+        if e.verdict == progs::ALL {
+            self.announce(e);
+        } else {
+            self.refused(e, counts);
+        }
+    }
+
+    // Medium: the first connection of a program without a rule, allowed, said once
+    fn announce(&mut self, e: &progs::Event) {
+        let Some(path) = program_to_ask(e.pid) else { return };
+        if !self.announced.insert(path.clone()) {
+            return;
+        }
+        let text: String = self.announced.iter().map(|p| format!("{p}\n")).collect();
+        let _ = fs::create_dir_all(state_dir()).and_then(|()| fs::write(announced_path(), text));
+        let name = apps::name_of(&path, &self.launchers);
+        ask(
+            &tr("{} used the network for the first time", &[&name]),
+            &tr(
+                "It has no rule, so Douane let it through. Refuse it, or keep it to the local network; nothing to do to let it go on.",
+                &[],
+            ),
+            &[("none", tr("Refuse", &[])), ("lan", tr("Local network only", &[]))],
+            &path,
+        );
+    }
+
     fn refused(&mut self, e: &progs::Event, counts: &mut Counts) {
         let path = program_of(e);
         *counts.entry((today(), path.clone())).or_insert(0) += 1;
@@ -185,6 +263,22 @@ impl Notifier {
             return;
         }
         self.last.insert(path.clone(), Instant::now());
+        // Strict: no rule yet, so a question; the answer is the rule
+        if e.unruled == progs::UNRULED {
+            if let Some(asked) = program_to_ask(e.pid) {
+                let name = apps::name_of(&asked, &self.launchers);
+                ask(
+                    &tr("{} wants the network", &[&name]),
+                    &tr(
+                        "It has no rule, so Douane refused its connection. Your answer becomes its rule; the application may have to try again.",
+                        &[],
+                    ),
+                    &[("all", tr("Allow", &[])), ("lan", tr("Local network only", &[])), ("none", tr("Never", &[]))],
+                    &asked,
+                );
+                return;
+            }
+        }
         let name = apps::name_of(&path, &self.launchers);
         spawn(
             "notify-send",
@@ -233,9 +327,6 @@ fn refresh_by_root() {
 }
 
 pub fn run() -> io::Result<()> {
-    // Children (notifications, events) are reaped by the kernel
-    // SAFETY: setting a signal disposition
-    unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
     let mut ring = loop {
         match Ring::open() {
             Ok(r) => break r,
@@ -257,7 +348,8 @@ pub fn run() -> io::Result<()> {
         }
     }
     let mut watched = watch_folders(ino, &root_rules());
-    let mut notifier = Notifier { last: HashMap::new(), launchers: apps::launchers() };
+    let announced = fs::read_to_string(announced_path()).unwrap_or_default().lines().map(String::from).collect();
+    let mut notifier = Notifier { last: HashMap::new(), launchers: apps::launchers(), announced };
     let counts_path = state_dir().join("refusals.tsv");
     let mut pending: Option<Instant> = None;
     let mut events = [libc::epoll_event { events: 0, u64: 0 }; 4];
@@ -278,7 +370,7 @@ pub fn run() -> io::Result<()> {
                 if !refused.is_empty() {
                     let mut counts = read_counts(&counts_path);
                     for e in &refused {
-                        notifier.refused(e, &mut counts);
+                        notifier.handle(e, &mut counts);
                     }
                     let _ = write_counts(&counts_path, &counts);
                 }

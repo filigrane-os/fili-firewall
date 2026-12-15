@@ -33,9 +33,9 @@ impl Mode {
             Mode::Strict => "strict",
         }
     }
-    // What a program without a rule may do. Medium and strict ask (step 4 of the plan); until asking exists, medium lets
-    // through and strict is refused by `check`
-    fn default_verdict(self) -> Verdict {
+    // What a program without a rule may do: light and medium let it through (medium announces its first connection),
+    // strict refuses it and asks (the watcher, watch.rs)
+    pub fn default_verdict(self) -> Verdict {
         match self {
             Mode::Light | Mode::Medium => Verdict::All,
             Mode::Strict => Verdict::None,
@@ -296,14 +296,6 @@ pub fn widening(old: &Rules, new: &Rules) -> Option<String> {
     None
 }
 
-// What can be enforced today: strict needs the questions of step 4
-pub fn check(r: &Rules) -> Result<(), String> {
-    if r.mode == Mode::Strict {
-        return Err("strict mode comes with the questions (not yet available)".into());
-    }
-    Ok(())
-}
-
 // Interpreters never get a rule of their own: a script inherits the rule of the application that runs it
 pub fn is_interpreter(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
@@ -413,7 +405,6 @@ origin = "asked"
         let mut strict = old.clone();
         strict.mode = Mode::Strict;
         assert_eq!(widening(&old, &strict), None);
-        assert!(check(&strict).is_err());
     }
 
     #[test]

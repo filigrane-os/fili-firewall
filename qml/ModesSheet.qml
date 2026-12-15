@@ -1,5 +1,5 @@
-// The three modes, one sentence each: how much Douane talks and what a program without a rule may do. Shown at the first
-// launch and from the footer. Medium and strict come with the questions (step 4 of the plan): greyed until then.
+// The three modes, each in its own frame with its sentence: how much Douane talks and what a program without a rule may
+// do. Shown at the first launch and from the footer; moving towards light asks for the password.
 import QtQuick
 import Fili.Firewall
 import Fili.UI
@@ -27,27 +27,14 @@ FiliDialog {
         spacing: FiliTheme.space2
         Repeater {
             model: sheet.win.modes
-            Column {
+            FiliChoiceCard {
                 required property var modelData
                 width: parent.width
-                spacing: 2
-                opacity: modelData.ready ? 1 : 0.55
-                FiliChoiceRow {
-                    width: parent.width
-                    label: modelData.ready ? modelData.label : Fili.tr("%1 (comes with the questions)").replace("%1", modelData.label)
-                    selected: sheet.win.mode === modelData.value
-                    enabled: modelData.ready && !sheet.win.busy
-                    onClicked: sheet.win.setMode(modelData.value)
-                }
-                Text {
-                    x: FiliTheme.space2
-                    width: parent.width - FiliTheme.space2
-                    wrapMode: Text.Wrap
-                    text: modelData.text
-                    font.family: FiliTheme.font
-                    font.pixelSize: FiliTheme.sizeSmall
-                    color: FiliTheme.textSecondary
-                }
+                label: modelData.label
+                text: modelData.text
+                selected: sheet.win.mode === modelData.value
+                enabledState: !sheet.win.busy
+                onClicked: sheet.win.setMode(modelData.value)
             }
         }
     }

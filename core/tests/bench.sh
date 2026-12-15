@@ -105,6 +105,22 @@ cp /usr/bin/bash "$TMP/net-none.new" && mv "$TMP/net-none.new" "$TMP/net-none"
 "$ENGINE" refresh
 expect refused "after an update and refresh" "$(run user "$TMP/net-none" -c "$(tcp $WAN 443)")"
 
+# The modes: what a program without a rule may do (the entry of key 0); the rules stay the same in each
+mode() { sed -i "s/^mode = .*/mode = \"$1\"/" "$TMP/rules.toml" && "$ENGINE" refresh; }
+mode strict
+expect refused "strict, no rule" "$(run user /usr/bin/bash -c "$(tcp $WAN 443)")"
+expect refused "strict, no rule, UDP sendto" "$(run user /usr/bin/python3 -c "import socket; socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b'x', ('$WAN', 53))")"
+expect allowed "strict, no rule, loopback" "$(run user /usr/bin/bash -c "$(tcp 127.0.0.1 9)")"
+expect allowed "strict, rule all" "$(run user "$TMP/net-all" -c "$(tcp $WAN 443)")"
+expect allowed "strict, no rule under rule all" "$(run user "$TMP/net-all" -c "/usr/bin/bash -c '$(tcp $WAN 443)'; true")"
+mode medium
+# The first connection is announced (once per program and boot), the second one is not; both go out
+expect allowed "medium, no rule, first connection" "$(run user /usr/bin/bash -c "$(tcp $WAN 443)")"
+expect allowed "medium, no rule, second connection" "$(run user /usr/bin/bash -c "$(tcp $WAN 443)")"
+expect refused "medium, rule none" "$(run user "$TMP/net-none" -c "$(tcp $WAN 443)")"
+mode light
+expect allowed "light again, no rule" "$(run user /usr/bin/bash -c "$(tcp $WAN 443)")"
+
 "$ENGINE" unload
 [ -e "$FILI_FIREWALL_PIN" ] && { FAIL=$((FAIL + 1)); echo "FAIL  unload left $FILI_FIREWALL_PIN"; }
 expect allowed "after unloading" "$(run user "$TMP/net-none" -c "$(tcp $WAN 443)")"

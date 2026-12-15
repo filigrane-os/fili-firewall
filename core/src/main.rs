@@ -13,6 +13,7 @@ const USAGE: &str = "usage: fili-firewall-engine VERB
   rule add PROGRAM all|lan|none [--note TEXT]   a rule for a program (path, command or application name)
   rule set PROGRAM all|lan|none [--note TEXT]   change a rule
   rule rm PROGRAM                               remove a rule
+  rule answer PROGRAM all|lan|none              the answer to a question of Douane, kept as a rule
   rule list [--json]                            the rules
   mode [light|medium|strict]                    show or change the mode
   refusals [--days N] [--json]                  refused connections, per program
@@ -39,7 +40,6 @@ fn stdin_rules() -> Result<rules::Rules, String> {
 }
 
 fn install(new: &rules::Rules) -> Result<(), String> {
-    rules::check(new)?;
     write_atomic(Path::new(&root_rules_path()), &rules::write(new), 0o644).map_err(|e| e.to_string())?;
     if engine::loaded() {
         engine::sync(new).map_err(|e| e.to_string())?;
@@ -89,7 +89,6 @@ fn root_verb(verb: &str, args: &[String]) -> Result<(), String> {
 // ---- user verbs ----
 
 fn save(new: &rules::Rules) -> Result<(), String> {
-    rules::check(new)?;
     let old = read_rules(Path::new(&root_rules_path()))?;
     let text = rules::write(new);
     let verb = if rules::widening(&old, new).is_some() { "apply" } else { "tighten" };
@@ -162,6 +161,16 @@ fn rule_verb(args: &[String]) -> Result<(), String> {
             save(&r)?;
             println!("{}", tr("{}: {}", &[&apps::name_of(&path, &launchers), allow.name()]));
             Ok(())
+        }
+        // The answer to a question (watch.rs): the program is the exact path the watcher saw; the rule says it was asked
+        [v, path, allow] if v == "answer" => {
+            let allow = rules::Verdict::parse(allow).ok_or_else(|| tr("allow must be all, lan or none", &[]))?;
+            if !path.starts_with('/') || rules::is_interpreter(path) {
+                return Err(tr("{} cannot have a rule of its own", &[path]));
+            }
+            let note = r.apps.get(path).map(|o| o.note.clone()).unwrap_or_default();
+            r.apps.insert(path.clone(), rules::Rule { allow, note, origin: "asked".into(), date: watch::today() });
+            save(&r)
         }
         [v, what] if v == "rm" => {
             let path = program(what, &launchers).or_else(|_| {

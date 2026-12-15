@@ -72,9 +72,9 @@ ApplicationWindow {
     ]
     function verdict(v) { return verdicts.find(x => x.value === v) || null; }
     readonly property var modes: [
-        { value: "light", label: Fili.tr("Light"), ready: true, text: Fili.tr("Douane never asks. A program without a rule goes everywhere; only your rules refuse.") },
-        { value: "medium", label: Fili.tr("Medium"), ready: false, text: Fili.tr("The first connection of a program is announced once, with Refuse at hand.") },
-        { value: "strict", label: Fili.tr("Strict"), ready: false, text: Fili.tr("A program without a rule is refused, then asked: once, always or never.") }
+        { value: "light", label: Fili.tr("Light mode"), text: Fili.tr("Douane never asks. A program without a rule goes everywhere; only your rules refuse.") },
+        { value: "medium", label: Fili.tr("Medium mode"), text: Fili.tr("The first connection of a program is announced once, with Refuse at hand.") },
+        { value: "strict", label: Fili.tr("Strict mode"), text: Fili.tr("A program without a rule is refused, then asked: allow, local network only or never.") }
     ]
     function modeLabel(m) { const x = modes.find(y => y.value === m); return x ? x.label : m; }
     // "3 refusals this week", "last on 12/14"
@@ -117,7 +117,7 @@ ApplicationWindow {
     }
     function setMode(m) {
         if (m !== mode)
-            run(Fili.tr("Mode: %1").replace("%1", modeLabel(m)), "engine", ["mode", m]);
+            run(modeLabel(m), "engine", ["mode", m]);
     }
     function select(program) {
         selectedProgram = program;
@@ -473,7 +473,7 @@ ApplicationWindow {
                 Text {
                     id: modeText
                     anchors.centerIn: parent
-                    text: Fili.tr("Mode: %1").replace("%1", win.modeLabel(win.mode))
+                    text: win.modeLabel(win.mode)
                     font.family: FiliTheme.font
                     font.pixelSize: FiliTheme.sizeSmall
                     color: win.attending ? win.onAccent : FiliTheme.textSecondary

@@ -14,6 +14,7 @@ use std::{
 pub const BPFFS: &str = "/sys/fs/bpf";
 pub const ROOT_CGROUP: &str = "/sys/fs/cgroup";
 pub const RULES_ENTRIES: u32 = rules::MAX_RULES as u32 * 2;
+pub const SEEN_ENTRIES: u32 = 4096;
 pub const EVENTS_SIZE: u32 = 64 * 1024;
 
 const PROG_SOCK_ADDR: u32 = 18;
@@ -73,13 +74,15 @@ fn attach(cgroup: &str) -> io::Result<()> {
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o755))?;
     let rules = step("rules map", bpf::map(bpf::HASH, 16, 8, RULES_ENTRIES, "fw_rules"))?;
     let events = step("events", bpf::map(bpf::RINGBUF, 0, 0, EVENTS_SIZE, "fw_events"))?;
+    // The programs announced since boot (medium mode); held by the programs, no pin
+    let seen = step("seen map", bpf::map(bpf::LRU_HASH, 16, 8, SEEN_ENTRIES, "fw_seen"))?;
     for (name, family, at) in [
         ("connect4", 4, INET4_CONNECT),
         ("connect6", 6, INET6_CONNECT),
         ("sendmsg4", 4, UDP4_SENDMSG),
         ("sendmsg6", 6, UDP6_SENDMSG),
     ] {
-        let code = progs::program(family, &fields, rules.as_raw_fd(), events.as_raw_fd());
+        let code = progs::program(family, &fields, rules.as_raw_fd(), events.as_raw_fd(), seen.as_raw_fd());
         let prog = bpf::load(name, PROG_SOCK_ADDR, at, &code)?;
         // The pin keeps the link, the link keeps the program; removing the pin detaches it
         let link = step(name, bpf::link(&prog, group.as_raw_fd(), at))?;
@@ -116,6 +119,9 @@ pub fn sync(r: &rules::Rules) -> io::Result<Vec<String>> {
     let map = rules_map()?;
     let mut want: Vec<([u8; 16], [u8; 8])> = Vec::new();
     let mut missing = Vec::new();
+    // The programs without a rule: what the mode says
+    let announce = if r.mode == rules::Mode::Medium { progs::ANNOUNCE } else { 0 };
+    want.push((progs::DEFAULT_KEY, progs::value(r.mode.default_verdict().kernel(), announce)));
     for (path, rule) in &r.apps {
         match ident::of(Path::new(path)) {
             Ok(id) => {
