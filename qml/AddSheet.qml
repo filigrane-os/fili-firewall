@@ -1,6 +1,6 @@
-// New rule: a program (an application of the launcher, a program running now, or a path typed or pasted), where it may
-// go and why. The same sheet opens filled from the Refused list and from a notification (`--add PATH`). Interpreters
-// (python, sh…) are not offered: a rule for them would be a rule for every script.
+// New rule: which program (an application of the launcher, a program running now, a command of PATH, or a path pasted
+// in the same field), where it may connect and why. The same sheet opens filled from the Refused list and from a
+// notification (`--add PATH`). Interpreters (python, sh…) are not offered: a rule for them would be a rule for every script.
 import QtQuick
 import Fili.Firewall
 import Fili.UI
@@ -11,37 +11,62 @@ FiliDialog {
     property var candidates: []
     property string chosen: ""
     property string allow: "none"
-    readonly property string filter: search.text.trim().toLowerCase()
+    readonly property string typed: search.text.trim()
+    readonly property string filter: typed.toLowerCase()
+    // A path pasted in the search field is the program itself
+    readonly property bool typedPath: typed.startsWith("/")
     // The commands of PATH only once something is typed, and by their name: the list opens on the applications
-    readonly property var shown: candidates.filter(c => c.command ? filter !== "" && c.name.toLowerCase().indexOf(filter) >= 0
-        : filter === "" || c.name.toLowerCase().indexOf(filter) >= 0 || c.path.toLowerCase().indexOf(filter) >= 0)
-    readonly property bool typedPath: path.text.trim().startsWith("/")
-    readonly property string program: typedPath ? path.text.trim() : chosen
+    readonly property var shown: typedPath ? [{ name: typed.split("/").pop(), path: typed, running: false }]
+        : candidates.filter(c => c.command ? filter !== "" && c.name.toLowerCase().indexOf(filter) >= 0
+            : filter === "" || c.name.toLowerCase().indexOf(filter) >= 0 || c.path.toLowerCase().indexOf(filter) >= 0)
+    readonly property string program: typedPath ? typed : chosen
     readonly property bool interpreter: program !== "" && win.engine.isInterpreter(program)
-    readonly property bool known: win.rules.some(r => r.program === program)
-    title: Fili.tr("New Rule")
+    readonly property var rule: win.rules.find(r => r.program === program && r.origin !== "package") || null
+    // Douane asks for the password when the change lets the program go further than before (as `rules::widening`): its
+    // rule now is the user's, else the one its application declares, else none (it goes everywhere)
+    readonly property var before: rule || win.rules.find(r => r.program === program) || null
+    readonly property var order: ({ all: 1, sites: 2, lan: 3, none: 4 })
+    readonly property bool asksPassword: {
+        if (before === null)
+            return false;
+        const a = before.allow, b = allow;
+        return order[b] < order[a] || (a === "sites" && b === "lan") || (a === "sites" && b === "sites" && sites.some(n => before.sites.indexOf(n) < 0));
+    }
+    title: rule ? Fili.tr("Change the Rule") : Fili.tr("New Rule")
     cardWidth: 520
-    confirmLabel: known ? Fili.tr("Change the Rule") : Fili.tr("Add the Rule")
+    confirmLabel: rule ? Fili.tr("Change the Rule") : Fili.tr("Add the Rule")
     cancelLabel: Fili.tr("Cancel")
     confirmEnabled: program !== "" && !interpreter && !win.busy && (allow !== "sites" || sites.length > 0)
     // The names typed for "Chosen sites only", separated by spaces or commas; one that is not a host name keeps the sheet open
     readonly property var typedSites: sitesField.text.split(/[\s,]+/).filter(s => s !== "")
     readonly property var sites: typedSites.every(s => win.siteName(s) !== "") ? typedSites.map(s => win.siteName(s)) : []
+    // The choices start from the program's rule (its user's, else the one its application declares), else "Blocked"
+    // (also when the rules arrive after the sheet opened; a reload with the same rule keeps what was chosen since)
+    property string filledFor: ""
+    function fill() {
+        const k = program + "\n" + (before ? before.allow + " " + (before.sites || []).join(" ") : "");
+        if (k === filledFor)
+            return;
+        filledFor = k;
+        allow = before ? before.allow : "none";
+        sitesField.text = before && before.sites ? before.sites.join(" ") : "";
+        note.text = rule ? rule.note : "";
+    }
+    onBeforeChanged: fill()
+    onProgramChanged: fill()
     function openFor(p) {
         candidates = JSON.parse(win.engine.candidates());
+        chosen = "";
         search.text = "";
-        note.text = "";
-        sitesField.text = "";
-        allow = "none";
+        filledFor = "";
+        fill();
         const hit = candidates.find(c => c.path === p);
         chosen = hit ? p : "";
-        // A command shows only under a filter: its name, so that the chosen row is in sight
-        if (hit && hit.command)
-            search.text = hit.name;
-        path.text = p !== "" && !hit ? p : "";
+        // A command shows only under a filter (its name); a program found nowhere is its path
+        search.text = hit && hit.command ? hit.name : p !== "" && !hit ? p : "";
         open();
         search.forceActiveFocus();
-        if (hit)
+        if (hit && !hit.command)
             Qt.callLater(() => list.positionViewAtIndex(shown.indexOf(hit), ListView.Center));
     }
     onAccepted: {
@@ -51,25 +76,18 @@ FiliDialog {
             win.setPage("programs");
     }
 
-    Text {
-        width: parent.width
-        wrapMode: Text.Wrap
-        text: Fili.tr("Choose the program. Its rule follows the file: an update of the package keeps it.")
-        font.family: FiliTheme.font
-        font.pixelSize: FiliTheme.size
-        color: FiliTheme.text
-    }
+    // ---- Which program ----
     FiliTextField {
         id: search
         width: parent.width
-        placeholder: Fili.tr("Filter: Firefox, mail, curl…")
+        placeholder: Fili.tr("Search: Firefox, mail, curl… or paste a path")
         clearable: true
-        tabNext: path
-        onAccepted: if (sheet.shown.length > 0) sheet.chosen = sheet.shown[0].path
+        onAccepted: if (!sheet.typedPath && sheet.shown.length > 0) sheet.chosen = sheet.shown[0].path
     }
+
     Rectangle {
         width: parent.width
-        height: 200
+        height: 3 * 44 + 2 + 2 * FiliTheme.space1
         radius: FiliTheme.radiusControl
         color: "transparent"
         border.width: FiliTheme.borderWidth
@@ -85,7 +103,7 @@ FiliDialog {
             delegate: Rectangle {
                 id: entry
                 required property var modelData
-                readonly property bool picked: !sheet.typedPath && sheet.chosen === modelData.path
+                readonly property bool picked: sheet.program === modelData.path
                 width: list.width
                 height: 44
                 radius: FiliTheme.radiusControl
@@ -94,7 +112,7 @@ FiliDialog {
                     id: pick
                     anchors.fill: parent
                     hoverEnabled: true
-                    onClicked: { sheet.chosen = entry.modelData.path; path.text = ""; }
+                    onClicked: sheet.chosen = entry.modelData.path
                     onDoubleClicked: if (sheet.confirmEnabled) { sheet.accepted(); sheet.close(); }
                 }
                 Column {
@@ -106,7 +124,7 @@ FiliDialog {
                         text: entry.modelData.name
                         font.family: FiliTheme.font
                         font.pixelSize: FiliTheme.size
-                        color: entry.picked ? FiliTheme.selectionText : FiliTheme.text
+                        color: FiliTheme.text
                     }
                     Text {
                         width: parent.width
@@ -132,18 +150,14 @@ FiliDialog {
         Text {
             anchors.centerIn: parent
             visible: sheet.shown.length === 0
-            text: Fili.tr("No program matches")
+            text: Fili.tr("No application or command by that name. A program elsewhere: paste its path, starting with /")
+            width: parent.width - 2 * FiliTheme.space4
+            wrapMode: Text.Wrap
+            horizontalAlignment: Text.AlignHCenter
             font.family: FiliTheme.font
             font.pixelSize: FiliTheme.size
             color: FiliTheme.textSecondary
         }
-    }
-    FiliTextField {
-        id: path
-        width: parent.width
-        placeholder: Fili.tr("Or the path of a program: /opt/app/bin/app")
-        clearable: true
-        error: sheet.typedPath && sheet.interpreter
     }
     Text {
         width: parent.width
@@ -154,23 +168,34 @@ FiliDialog {
         font.pixelSize: FiliTheme.sizeSmall
         color: FiliTheme.danger
     }
-    Row {
+
+    // ---- Where it may connect ----
+    FiliPanelSection { width: parent.width; text: Fili.tr("May connect to") }
+    Column {
         width: parent.width
-        spacing: FiliTheme.space2
-        Text {
-            id: goLabel
-            anchors.verticalCenter: parent.verticalCenter
-            text: Fili.tr("Outgoing")
-            font.family: FiliTheme.font
-            font.pixelSize: FiliTheme.size
-            color: FiliTheme.text
+        spacing: 2
+        Repeater {
+            model: sheet.win.verdicts
+            FiliChoiceRow {
+                required property var modelData
+                width: parent.width
+                label: modelData.label
+                selected: sheet.allow === modelData.value
+                onClicked: {
+                    sheet.allow = modelData.value;
+                    if (modelData.value === "sites")
+                        sitesField.forceActiveFocus();
+                }
+            }
         }
-        FiliSelect {
-            width: parent.width - goLabel.width - FiliTheme.space2
-            model: sheet.win.verdicts.map(v => ({ label: v.label, value: v.value }))
-            current: sheet.allow
-            onPicked: v => sheet.allow = v
-        }
+    }
+    Text {
+        width: parent.width
+        wrapMode: Text.Wrap
+        text: sheet.win.verdict(sheet.allow).text + (sheet.asksPassword ? " " + Fili.tr("Allowing more asks for your password.") : "")
+        font.family: FiliTheme.font
+        font.pixelSize: FiliTheme.sizeSmall
+        color: FiliTheme.textSecondary
     }
     FiliTextField {
         id: sitesField
@@ -178,19 +203,14 @@ FiliDialog {
         visible: sheet.allow === "sites"
         placeholder: Fili.tr("Sites, separated by spaces: example.org www.example.org")
         clearable: true
+        error: sheet.typedSites.length > 0 && sheet.sites.length === 0
     }
+
+    // ---- Why ----
     FiliTextField {
         id: note
         width: parent.width
         placeholder: Fili.tr("Why, if you like (a note for later)")
         clearable: true
-    }
-    Text {
-        width: parent.width
-        wrapMode: Text.Wrap
-        text: sheet.allow === "none" ? Fili.tr("Refusing asks for nothing; allowing more later asks for the password.") : Fili.tr("Allowing more than before asks for the password.")
-        font.family: FiliTheme.font
-        font.pixelSize: FiliTheme.sizeSmall
-        color: FiliTheme.textSecondary
     }
 }

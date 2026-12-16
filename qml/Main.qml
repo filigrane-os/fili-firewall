@@ -67,7 +67,7 @@ ApplicationWindow {
     // ---- Words -----------------------------------------------------------------------------------------------------
     readonly property var verdicts: [
         { value: "all", label: Fili.tr("Internet and local network"), hue: "green", icon: "globe", text: Fili.tr("It may connect to any address, on the internet or on the local network.") },
-        { value: "sites", label: Fili.tr("Chosen sites only"), hue: "cyan", icon: "link", text: Fili.tr("It may connect only to the sites listed below, after asking the name servers where they are. A name counts whole: example.org and www.example.org are two sites.") },
+        { value: "sites", label: Fili.tr("Chosen sites only"), hue: "cyan", icon: "link", text: Fili.tr("Only the sites you list, each name whole (www.example.org is not example.org). A site sharing its addresses with others (a CDN) opens them too.") },
         { value: "lan", label: Fili.tr("Local network only"), hue: "blue", icon: "router", text: Fili.tr("It may connect to this computer and to the devices of the local network (printer, NAS, phone), nothing beyond the router.") },
         { value: "none", label: Fili.tr("Blocked"), hue: "red", icon: "circle-off", text: Fili.tr("It may not connect anywhere, not even to the local network.") }
     ]
