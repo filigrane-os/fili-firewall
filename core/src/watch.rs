@@ -1,7 +1,8 @@
 // The watcher of the user (`fili-firewall-engine watch`, started at login): it waits on the ring buffer of refusals, nothing
 // runs in between. For each refusal it adds one to the counts of the day (~/.local/state/filigrane/fili-firewall/refusals.tsv),
-// publishes a `fili-event` and, at most once per program per hour (per day in light mode), sends a notification: a refused
-// application looks broken otherwise. The mode decides for the programs without a rule: in medium their first connection is
+// publishes a `fili-event` and sends a notification that says why, with the address refused (shown, never written down):
+// a refused application looks broken otherwise, and its own error ("could not connect") does not say who refused it. One
+// per program and address per hour (per day in light mode), and one a minute at most per program. The mode decides for the programs without a rule: in medium their first connection is
 // announced once (Refuse, Local network only), in strict they are refused and asked (Allow, Local network only, Never); the
 // answer becomes a rule of origin "asked" (`fili-firewall-engine rule answer`), and allowing asks for the password. It also watches the folders of the programs that have a rule: a package update puts a
 // new file (a new inode) in place, and the kernel would no longer recognise the program; the watcher then asks root to read
@@ -10,6 +11,7 @@ use crate::{apps, bpf, engine, i18n::tr, ident, progs, rules};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     env, fs, io,
+    net::IpAddr,
     os::unix::io::{AsRawFd, RawFd},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -240,6 +242,7 @@ fn json_string(s: &str) -> String {
 
 struct Notifier {
     last: HashMap<String, Instant>,
+    last_to: HashMap<(String, Option<IpAddr>), Instant>,
     launchers: Vec<apps::Launcher>,
     // Programs whose first connection was announced (medium), kept across boots: announced.txt, one path per line
     announced: BTreeSet<String>,
@@ -285,10 +288,18 @@ impl Notifier {
             format!("{{\"program\":{},\"pid\":{},\"family\":{},\"port\":{}}}", json_string(&path), e.pid, e.family, e.port());
         spawn("fili-event", &["emit", "firewall.refused", &data]);
         let every = if mode() == rules::Mode::Light { Duration::from_secs(86400) } else { Duration::from_secs(3600) };
-        if self.last.get(&path).is_some_and(|t| t.elapsed() < every) {
+        let to = (path.clone(), e.address());
+        if self.last_to.get(&to).is_some_and(|t| t.elapsed() < every)
+            || self.last.get(&path).is_some_and(|t| t.elapsed() < Duration::from_secs(60))
+        {
+            return;
+        }
+        // A question is asked once per program
+        if e.unruled == progs::UNRULED && self.last.get(&path).is_some_and(|t| t.elapsed() < every) {
             return;
         }
         self.last.insert(path.clone(), Instant::now());
+        self.last_to.insert(to, Instant::now());
         // Strict: no rule yet, so a question; the answer is the rule
         if e.unruled == progs::UNRULED {
             if let Some(asked) = program_to_ask(e) {
@@ -314,9 +325,35 @@ impl Notifier {
                 &[],
             )
         } else {
-            tr("Douane blocked its connection, as its rule says. Change the rule: fili-firewall rule set {}", &[&path])
+            let sites = crate::root::read_rules(Path::new(&crate::root::root_rules_path()))
+                .ok()
+                .and_then(|r| r.apps.get(&path).or_else(|| r.declared.get(&path)).map(|x| x.sites.join(", ")))
+                .unwrap_or_default();
+            format!("{} {}", why(e, &sites), tr("Change the rule in Douane, or: fili-firewall rule set {}", &[&path]))
         };
         spawn("notify-send", &["-a", "Douane", "-i", "fili-firewall", &tr("{} was refused the network", &[&name]), &body]);
+    }
+}
+
+// Why a program with a rule was refused, and where it tried to go
+fn why(e: &progs::Event, sites: &str) -> String {
+    let to = destination(e.address(), e.port());
+    match e.verdict {
+        progs::LAN => tr("Its rule keeps it to the local network, and {} is on the Internet.", &[&to]),
+        progs::SITES if e.port() == 53 => {
+            tr("Its rule allows chosen sites only, and {} is not a name server of the system.", &[&to])
+        }
+        progs::SITES if sites.is_empty() => tr("Its rule allows chosen sites only, and {} is not one of them.", &[&to]),
+        progs::SITES => tr("Its rule allows {} only, and {} is not one of their addresses.", &[sites, &to]),
+        _ => tr("Its rule refuses every connection; it tried {}.", &[&to]),
+    }
+}
+
+fn destination(addr: Option<IpAddr>, port: u16) -> String {
+    match addr {
+        Some(IpAddr::V4(a)) => format!("{a}:{port}"),
+        Some(IpAddr::V6(a)) => format!("[{a}]:{port}"),
+        None => tr("port {}", &[&port.to_string()]),
     }
 }
 
@@ -396,7 +433,7 @@ pub fn run() -> io::Result<()> {
     }
     let mut watched = watch_folders(ino, &root_rules());
     let announced = fs::read_to_string(announced_path()).unwrap_or_default().lines().map(String::from).collect();
-    let mut notifier = Notifier { last: HashMap::new(), launchers: apps::launchers(), announced };
+    let mut notifier = Notifier { last: HashMap::new(), last_to: HashMap::new(), launchers: apps::launchers(), announced };
     let counts_path = state_dir().join("refusals.tsv");
     let mut pending: Option<Instant> = None;
     let mut events = [libc::epoll_event { events: 0, u64: 0 }; 4];
@@ -514,6 +551,17 @@ mod tests {
         assert_eq!(back.len(), 30);
         assert_eq!(back.keys().next().unwrap().0, "2026-11-11");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn refusals_say_why_and_where() {
+        let e = |verdict, addr: [u8; 16]| progs::Event { verdict, port: 443u16.to_be() as u32, addr, ..Default::default() };
+        let mut v4 = [0u8; 16];
+        v4[10..].copy_from_slice(&[0xff, 0xff, 185, 15, 59, 224]);
+        let v6: [u8; 16] = "2001:db8::1".parse::<std::net::Ipv6Addr>().unwrap().octets();
+        assert!(why(&e(progs::SITES, v4), "example.org").contains("example.org only, and 185.15.59.224:443 is not"));
+        assert!(why(&e(progs::LAN, v6), "").contains("[2001:db8::1]:443 is on the Internet"));
+        assert!(why(&e(progs::NONE, [0; 16]), "").contains("port 443"));
     }
 
     #[test]

@@ -41,7 +41,10 @@ them a rule or change it), and Incoming > Ports (the services and ports of the f
 
 The rules of the user live in `~/.config/filigrane/fili-firewall.toml`, the copy the kernel enforces in
 `/etc/filigrane/fili-firewall.toml` (written by root only). `fili-firewall-engine watch`, started at login, notifies refusals
-and keeps rules valid across package updates.
+and keeps rules valid across package updates. A refused program only says it "could not connect": the notification says
+why (its rule) and where it tried to go (address and port; the address is shown, never written down: the counts of
+refusals keep programs only). One per program and address per hour (per day in light mode), one a minute at most per
+program.
 
 ## Build and test
 

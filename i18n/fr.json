@@ -3,7 +3,6 @@
   "The connections this program opens; their replies come back through them. What other computers may open towards this one is set by port, in Incoming.": "Les connexions que ce programme ouvre ; leurs réponses reviennent par elles. Ce que d’autres ordinateurs peuvent ouvrir vers celui-ci se règle par port, dans Entrant.",
   "Incoming Connections…": "Connexions entrantes…",
   "{} was refused the network": "{} n’a pas eu accès au réseau",
-  "Douane blocked its connection, as its rule says. Change the rule: fili-firewall rule set {}": "Douane a bloqué sa connexion, comme le veut sa règle. Changer la règle : fili-firewall rule set {}",
   "not authorised": "non autorisé",
   "the change was not applied": "le changement n’a pas été appliqué",
   "this verb is for root (the service, or pkexec)": "ce verbe est réservé à root (le service, ou pkexec)",
@@ -221,5 +220,12 @@
   "No application or command by that name. A program elsewhere: paste its path, starting with /": "Aucune application ni commande de ce nom. Un programme ailleurs : coller son chemin, qui commence par /",
   "May connect to": "Peut se connecter à",
   "Allowing more asks for your password.": "Autoriser davantage demande votre mot de passe.",
-  "Only the sites you list, each name whole (www.example.org is not example.org). A site sharing its addresses with others (a CDN) opens them too.": "Seulement les sites que vous listez, chaque nom en entier (www.example.org n’est pas example.org). Un site qui partage ses adresses avec d’autres (un CDN) les ouvre aussi."
+  "Only the sites you list, each name whole (www.example.org is not example.org). A site sharing its addresses with others (a CDN) opens them too.": "Seulement les sites que vous listez, chaque nom en entier (www.example.org n’est pas example.org). Un site qui partage ses adresses avec d’autres (un CDN) les ouvre aussi.",
+  "Change the rule in Douane, or: fili-firewall rule set {}": "Changer la règle dans Douane, ou : fili-firewall rule set {}",
+  "Its rule keeps it to the local network, and {} is on the Internet.": "Sa règle le limite au réseau local, et {} est sur Internet.",
+  "Its rule allows chosen sites only, and {} is not a name server of the system.": "Sa règle n’autorise que des sites choisis, et {} n’est pas un serveur de noms du système.",
+  "Its rule allows chosen sites only, and {} is not one of them.": "Sa règle n’autorise que des sites choisis, et {} n’en fait pas partie.",
+  "Its rule allows {} only, and {} is not one of their addresses.": "Sa règle n’autorise que {}, et {} n’est pas une de leurs adresses.",
+  "Its rule refuses every connection; it tried {}.": "Sa règle refuse toute connexion ; il a essayé {}.",
+  "port {}": "port {}"
 }

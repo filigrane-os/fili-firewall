@@ -12,8 +12,8 @@
 //     with "sites", the addresses its resolver gave for one of the names of its rule: the DNS answers to a socket that
 //     program opened to a resolver of /etc/resolv.conf are read on their way in (`dns`, the fifth program), and the
 //     addresses of an allowed name kept for a day in `addrs`, under the program that holds the rule.
-// Refused: the system call fails with EPERM, and one event goes to the ring buffer (who, which family and port; never the
-// address). Nothing is kept per process: the walk is redone at each connection, a few dozen reads of kernel memory.
+// Refused: the system call fails with EPERM, and one event goes to the ring buffer (who, which address and port: the
+// watcher shows the address in its notification, and never writes it anywhere). Nothing is kept per process: the walk is redone at each connection, a few dozen reads of kernel memory.
 use crate::bpf::{Asm, Cond, FP, R0, R1, R2, R3, R4, R5, R6, R7, R8, R9};
 use crate::btf::Fields;
 use std::os::unix::io::RawFd;
@@ -100,16 +100,29 @@ pub struct Event {
     pub dev: u32,
     pub generation: u32,
     pub comm: [u8; 16],
+    pub addr: [u8; 16], // as IPv6, IPv4 as ::ffff:a.b.c.d
 }
 pub const EVENT: usize = std::mem::size_of::<Event>();
 
 impl Event {
     pub fn from_bytes(b: &[u8]) -> Option<Event> {
-        if b.len() < EVENT {
+        // An engine older than the watcher (until it restarts) sends events without the address
+        if b.len() < EVENT - 16 {
             return None;
         }
+        let mut full = [0u8; EVENT];
+        let n = b.len().min(EVENT);
+        full[..n].copy_from_slice(&b[..n]);
         // SAFETY: Event is plain data of EVENT bytes, read unaligned
-        Some(unsafe { std::ptr::read_unaligned(b.as_ptr() as *const Event) })
+        Some(unsafe { std::ptr::read_unaligned(full.as_ptr() as *const Event) })
+    }
+    // The address refused, None when the engine did not say
+    pub fn address(&self) -> Option<std::net::IpAddr> {
+        if self.addr == [0; 16] {
+            return None;
+        }
+        let a = std::net::Ipv6Addr::from(self.addr);
+        Some(a.to_ipv4_mapped().map_or(std::net::IpAddr::V6(a), std::net::IpAddr::V4))
     }
     pub fn port(&self) -> u16 {
         u16::from_be(self.port as u16)
@@ -140,7 +153,7 @@ const GEN: i16 = -32;
 const ACC: i16 = -36;
 const OWN: i16 = -40; // owner of the program file (level 0)
 const AGT: i16 = -44; // 1 when the chain goes through an agent's session
-const EVT: i16 = -96; // Event, 56 bytes
+const EVT: i16 = -200; // Event, 72 bytes
 const LOOK: i16 = -128; // key of `addrs`: the program holding a "sites" rule (16), the address (16)
 
 // struct bpf_sock_addr
@@ -189,10 +202,18 @@ pub fn classify6(a: &mut Asm) {
     classify4(a);
 }
 
-// One event: who (already in EVT), the family, the port and the name of the process
+// One event: who (already in EVT), the family, the port, the name of the process and the address
 fn emit(a: &mut Asm, family: u32, events: RawFd) {
     a.store32_imm(FP, EVT + 12, family as i32);
     a.load32(R1, R6, USER_PORT).store32(FP, EVT + 16, R1);
+    if family == 4 {
+        a.store32_imm(FP, EVT + 64, 0xffff0000u32 as i32);
+        a.load32(R1, R6, USER_IP4).store32(FP, EVT + 68, R1);
+    } else {
+        for i in 0..4 {
+            a.load32(R1, R6, USER_IP6 + 4 * i).store32(FP, EVT + 56 + 4 * i, R1);
+        }
+    }
     a.mov(R1, FP).add_imm(R1, (EVT + 40) as i32).mov_imm(R2, 16).call(CURRENT_COMM);
     a.map(R1, events).mov(R2, FP).add_imm(R2, EVT as i32).mov_imm(R3, EVENT as i32).mov_imm(R4, 0).call(RINGBUF_OUTPUT);
 }
@@ -201,7 +222,7 @@ pub fn program(family: u32, f: &Fields, m: &Maps) -> Vec<u64> {
     let (rules, events, seen) = (m.rules, m.events, m.seen);
     let mut a = Asm::new();
     a.mov(R6, R1);
-    for i in 0..7 {
+    for i in 0..9 {
         a.zero64(FP, EVT + 8 * i);
     }
     for i in 0..4 {
@@ -589,7 +610,19 @@ mod tests {
             assert_eq!(*code.last().unwrap(), 0x95);
         }
         assert_eq!(*dns(&m).last().unwrap(), 0x95);
-        assert_eq!(EVENT, 56);
+        assert_eq!(EVENT, 72);
+    }
+
+    #[test]
+    fn events_carry_the_address() {
+        let mut b = [0u8; EVENT];
+        b[EVENT - 6..].copy_from_slice(&[0xff, 0xff, 1, 1, 1, 1]);
+        assert_eq!(Event::from_bytes(&b).unwrap().address(), Some("1.1.1.1".parse().unwrap()));
+        b[EVENT - 16..].copy_from_slice(&"2001:db8::1".parse::<std::net::Ipv6Addr>().unwrap().octets());
+        assert_eq!(Event::from_bytes(&b).unwrap().address(), Some("2001:db8::1".parse().unwrap()));
+        // From an engine that does not send it yet
+        assert_eq!(Event::from_bytes(&b[..EVENT - 16]).unwrap().address(), None);
+        assert!(Event::from_bytes(&b[..EVENT - 17]).is_none());
     }
 
     // The DNS program on a packet: a small machine with the stack, the scratch value, the socket's mark and the maps
