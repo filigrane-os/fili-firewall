@@ -12,3 +12,13 @@
 - The window, Douane: Programs (rules with their verdict, note, origin and refusals of the last 14 days; change, add,
   delete), Refused (the last 30 days), Incoming > Ports (services and open ports of the firewall of Filigrane), the three
   modes at the first launch and from the status bar. Its menu lives in the fili-bar (`fili-firewall ctl`), Lia has a brief.
+- Four verdicts: all, chosen sites (`--site`: only the addresses the name servers gave for those names, read from the DNS
+  answers by a fifth eBPF program; limits in the README), local network only, none.
+- Three modes for the programs without a rule: light (allowed), medium (the first connection announced; a program the
+  user owns or one run by an agent's session is asked), strict (refused and asked). An answer can allow once, while the
+  program runs.
+- Rules declared by the applications (`shell/firewall/<program>.toml` in their repository), below the user's rules.
+- A refusal says why and where: one line in the terminal of the command that failed, else a notification with the rule
+  and the address tried (shown, never written down).
+- The new rule sheet: one search field for applications, commands of PATH and pasted paths, the four verdicts with what
+  each means, filled from the program's current rule.
