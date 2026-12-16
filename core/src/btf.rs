@@ -16,6 +16,11 @@ pub struct Fields {
     pub i_generation: u32, // inode.i_generation
     pub i_uid: u32,        // inode.i_uid (kuid_t: its value first)
     pub s_dev: u32,        // super_block.s_dev
+    pub signal: u32,       // task_struct.signal
+    pub tty: u32,          // signal_struct.tty: the controlling terminal
+    pub tty_index: u32,    // tty_struct.index
+    pub tty_driver: u32,   // tty_struct.driver
+    pub major: u32,        // tty_driver.major
 }
 
 pub fn fields() -> Result<Fields, String> {
@@ -117,6 +122,11 @@ fn fields_in(b: &[u8]) -> Result<Fields, String> {
         i_generation: t.field("inode", "i_generation")?,
         i_uid: t.field("inode", "i_uid")?,
         s_dev: t.field("super_block", "s_dev")?,
+        signal: t.field("task_struct", "signal")?,
+        tty: t.field("signal_struct", "tty")?,
+        tty_index: t.field("tty_struct", "index")?,
+        tty_driver: t.field("tty_struct", "driver")?,
+        major: t.field("tty_driver", "major")?,
     })
 }
 
@@ -150,7 +160,7 @@ mod tests {
     fn the_running_kernel_has_every_field() {
         if let Ok(b) = fs::read("/sys/kernel/btf/vmlinux") {
             let f = fields_in(&b).unwrap();
-            assert!(f.exe_file > 0 && f.i_sb > 0 && f.parent > 0);
+            assert!(f.exe_file > 0 && f.i_sb > 0 && f.parent > 0 && f.signal > 0 && f.tty > 0 && f.tty_index > 0);
         }
     }
 }

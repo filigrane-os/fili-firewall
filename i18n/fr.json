@@ -227,5 +227,6 @@
   "Its rule allows chosen sites only, and {} is not one of them.": "Sa règle n’autorise que des sites choisis, et {} n’en fait pas partie.",
   "Its rule allows {} only, and {} is not one of their addresses.": "Sa règle n’autorise que {}, et {} n’est pas une de leurs adresses.",
   "Its rule refuses every connection; it tried {}.": "Sa règle refuse toute connexion ; il a essayé {}.",
-  "port {}": "port {}"
+  "port {}": "port {}",
+  "Douane refused {}:": "Douane a refusé {} :"
 }

@@ -1,8 +1,9 @@
 // The watcher of the user (`fili-firewall-engine watch`, started at login): it waits on the ring buffer of refusals, nothing
 // runs in between. For each refusal it adds one to the counts of the day (~/.local/state/filigrane/fili-firewall/refusals.tsv),
-// publishes a `fili-event` and sends a notification that says why, with the address refused (shown, never written down):
-// a refused application looks broken otherwise, and its own error ("could not connect") does not say who refused it. One
-// per program and address per hour (per day in light mode), and one a minute at most per program. The mode decides for the programs without a rule: in medium their first connection is
+// publishes a `fili-event` and says why, with the address refused (shown, never written down): a refused application
+// looks broken otherwise, and its own error ("could not connect") does not say who refused it. A process with a terminal
+// gets one line there, under the command that failed; the others a notification, one per program and address per hour
+// (per day in light mode), one a minute at most per program. The mode decides for the programs without a rule: in medium their first connection is
 // announced once (Refuse, Local network only), in strict they are refused and asked (Allow, Local network only, Never); the
 // answer becomes a rule of origin "asked" (`fili-firewall-engine rule answer`), and allowing asks for the password. It also watches the folders of the programs that have a rule: a package update puts a
 // new file (a new inode) in place, and the kernel would no longer recognise the program; the watcher then asks root to read
@@ -243,6 +244,7 @@ fn json_string(s: &str) -> String {
 struct Notifier {
     last: HashMap<String, Instant>,
     last_to: HashMap<(String, Option<IpAddr>), Instant>,
+    told: HashMap<u32, Instant>, // processes told in their terminal
     launchers: Vec<apps::Launcher>,
     // Programs whose first connection was announced (medium), kept across boots: announced.txt, one path per line
     announced: BTreeSet<String>,
@@ -287,6 +289,10 @@ impl Notifier {
         let data =
             format!("{{\"program\":{},\"pid\":{},\"family\":{},\"port\":{}}}", json_string(&path), e.pid, e.family, e.port());
         spawn("fili-event", &["emit", "firewall.refused", &data]);
+        // From a terminal: said there, under the command that failed, and not in a notification
+        if e.unruled != progs::UNRULED && self.tell_terminal(e, &path) {
+            return;
+        }
         let every = if mode() == rules::Mode::Light { Duration::from_secs(86400) } else { Duration::from_secs(3600) };
         let to = (path.clone(), e.address());
         if self.last_to.get(&to).is_some_and(|t| t.elapsed() < every)
@@ -325,14 +331,55 @@ impl Notifier {
                 &[],
             )
         } else {
-            let sites = crate::root::read_rules(Path::new(&crate::root::root_rules_path()))
-                .ok()
-                .and_then(|r| r.apps.get(&path).or_else(|| r.declared.get(&path)).map(|x| x.sites.join(", ")))
-                .unwrap_or_default();
-            format!("{} {}", why(e, &sites), tr("Change the rule in Douane, or: fili-firewall rule set {}", &[&path]))
+            format!("{} {}", why(e, &sites_of(&path)), tr("Change the rule in Douane, or: fili-firewall rule set {}", &[&path]))
         };
         spawn("notify-send", &["-a", "Douane", "-i", "fili-firewall", &tr("{} was refused the network", &[&name]), &body]);
     }
+}
+
+impl Notifier {
+    // One line in the controlling terminal of the refused process, once per process; false when it has none (or one
+    // that is not the user's)
+    fn tell_terminal(&mut self, e: &progs::Event, path: &str) -> bool {
+        let Some(tty) = terminal_of(e) else { return false };
+        self.told.retain(|_, t| t.elapsed() < Duration::from_secs(60));
+        if self.told.contains_key(&e.pid) {
+            return true;
+        }
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let Ok(mut f) = fs::OpenOptions::new().write(true).custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK).open(&tty) else {
+            return false;
+        };
+        // SAFETY: getuid has no failure
+        if f.metadata().map_or(true, |m| m.uid() != unsafe { libc::getuid() }) {
+            return false;
+        }
+        let name = apps::name_of(path, &self.launchers);
+        let line = format!(
+            "\x1b[33m{}\x1b[0m {} {}\n",
+            tr("Douane refused {}:", &[&name]),
+            why(e, &sites_of(path)),
+            tr("Change the rule in Douane, or: fili-firewall rule set {}", &[path])
+        );
+        use std::io::Write;
+        if f.write_all(line.as_bytes()).is_err() {
+            return false;
+        }
+        self.told.insert(e.pid, Instant::now());
+        true
+    }
+}
+
+// The terminal of a process, when it is a pseudo-terminal (majors 136 to 143)
+fn terminal_of(e: &progs::Event) -> Option<PathBuf> {
+    (136..=143).contains(&e.tty_major).then(|| PathBuf::from(format!("/dev/pts/{}", e.tty_index)))
+}
+
+fn sites_of(path: &str) -> String {
+    crate::root::read_rules(Path::new(&crate::root::root_rules_path()))
+        .ok()
+        .and_then(|r| r.apps.get(path).or_else(|| r.declared.get(path)).map(|x| x.sites.join(", ")))
+        .unwrap_or_default()
 }
 
 // Why a program with a rule was refused, and where it tried to go
@@ -433,7 +480,8 @@ pub fn run() -> io::Result<()> {
     }
     let mut watched = watch_folders(ino, &root_rules());
     let announced = fs::read_to_string(announced_path()).unwrap_or_default().lines().map(String::from).collect();
-    let mut notifier = Notifier { last: HashMap::new(), last_to: HashMap::new(), launchers: apps::launchers(), announced };
+    let mut notifier =
+        Notifier { last: HashMap::new(), last_to: HashMap::new(), told: HashMap::new(), launchers: apps::launchers(), announced };
     let counts_path = state_dir().join("refusals.tsv");
     let mut pending: Option<Instant> = None;
     let mut events = [libc::epoll_event { events: 0, u64: 0 }; 4];
@@ -562,6 +610,14 @@ mod tests {
         assert!(why(&e(progs::SITES, v4), "example.org").contains("example.org only, and 185.15.59.224:443 is not"));
         assert!(why(&e(progs::LAN, v6), "").contains("[2001:db8::1]:443 is on the Internet"));
         assert!(why(&e(progs::NONE, [0; 16]), "").contains("port 443"));
+    }
+
+    #[test]
+    fn only_pseudo_terminals_are_told() {
+        let e = |tty_major, tty_index| progs::Event { tty_major, tty_index, ..Default::default() };
+        assert_eq!(terminal_of(&e(136, 4)), Some(PathBuf::from("/dev/pts/4")));
+        assert_eq!(terminal_of(&e(4, 1)), None); // a console
+        assert_eq!(terminal_of(&e(0, 0)), None); // none
     }
 
     #[test]

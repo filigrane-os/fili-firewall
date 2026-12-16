@@ -101,13 +101,16 @@ pub struct Event {
     pub generation: u32,
     pub comm: [u8; 16],
     pub addr: [u8; 16], // as IPv6, IPv4 as ::ffff:a.b.c.d
+    pub tty_major: u32, // the controlling terminal of the process (0: none)
+    pub tty_index: u32,
 }
 pub const EVENT: usize = std::mem::size_of::<Event>();
+const OLDEST_EVENT: usize = 56;
 
 impl Event {
     pub fn from_bytes(b: &[u8]) -> Option<Event> {
-        // An engine older than the watcher (until it restarts) sends events without the address
-        if b.len() < EVENT - 16 {
+        // An engine older than the watcher (until it restarts) sends shorter events: what it does not send is zero
+        if b.len() < OLDEST_EVENT {
             return None;
         }
         let mut full = [0u8; EVENT];
@@ -153,7 +156,7 @@ const GEN: i16 = -32;
 const ACC: i16 = -36;
 const OWN: i16 = -40; // owner of the program file (level 0)
 const AGT: i16 = -44; // 1 when the chain goes through an agent's session
-const EVT: i16 = -200; // Event, 72 bytes
+const EVT: i16 = -208; // Event, 80 bytes
 const LOOK: i16 = -128; // key of `addrs`: the program holding a "sites" rule (16), the address (16)
 
 // struct bpf_sock_addr
@@ -202,8 +205,8 @@ pub fn classify6(a: &mut Asm) {
     classify4(a);
 }
 
-// One event: who (already in EVT), the family, the port, the name of the process and the address
-fn emit(a: &mut Asm, family: u32, events: RawFd) {
+// One event: who (already in EVT), the family, the port, the name of the process, the address and the terminal
+fn emit(a: &mut Asm, family: u32, events: RawFd, f: &Fields) {
     a.store32_imm(FP, EVT + 12, family as i32);
     a.load32(R1, R6, USER_PORT).store32(FP, EVT + 16, R1);
     if family == 4 {
@@ -215,6 +218,13 @@ fn emit(a: &mut Asm, family: u32, events: RawFd) {
         }
     }
     a.mov(R1, FP).add_imm(R1, (EVT + 40) as i32).mov_imm(R2, 16).call(CURRENT_COMM);
+    // The controlling terminal (none: a null pointer, whose reads fail and leave zeroes)
+    a.call(CURRENT_TASK).mov(R8, R0);
+    follow(a, R8, R8, f.signal);
+    follow(a, R8, R8, f.tty);
+    read(a, EVT + 76, 4, R8, f.tty_index);
+    follow(a, R8, R8, f.tty_driver);
+    read(a, EVT + 72, 4, R8, f.major);
     a.map(R1, events).mov(R2, FP).add_imm(R2, EVT as i32).mov_imm(R3, EVENT as i32).mov_imm(R4, 0).call(RINGBUF_OUTPUT);
 }
 
@@ -222,7 +232,7 @@ pub fn program(family: u32, f: &Fields, m: &Maps) -> Vec<u64> {
     let (rules, events, seen) = (m.rules, m.events, m.seen);
     let mut a = Asm::new();
     a.mov(R6, R1);
-    for i in 0..9 {
+    for i in 0..10 {
         a.zero64(FP, EVT + 8 * i);
     }
     for i in 0..4 {
@@ -312,7 +322,7 @@ pub fn program(family: u32, f: &Fields, m: &Maps) -> Vec<u64> {
     a.zero64(FP, TMP);
     a.map(R1, seen).mov(R2, FP).add_imm(R2, KEY as i32).mov(R3, FP).add_imm(R3, TMP as i32).mov_imm(R4, 0).call(UPDATE);
     a.store32_imm(FP, EVT + 8, ALL as i32);
-    emit(&mut a, family, events);
+    emit(&mut a, family, events, f);
     a.label("ruled");
     a.load32(R1, FP, ACC).jump(Cond::Lt(R1, SITES as i32), "allow");
     a.store32(FP, EVT + 8, R1);
@@ -352,7 +362,7 @@ pub fn program(family: u32, f: &Fields, m: &Maps) -> Vec<u64> {
     a.load64(R7, R0, 0).call(KTIME).jump(Cond::LtR(R0, R7), "allow");
     a.label("refuse");
     // Refused: one event, then EPERM
-    emit(&mut a, family, events);
+    emit(&mut a, family, events, f);
     a.mov_imm(R0, 0).exit();
     a.label("local");
     a.label("allow").mov_imm(R0, 1).exit();
@@ -602,6 +612,11 @@ mod tests {
             i_generation: 8,
             i_uid: 10,
             s_dev: 9,
+            signal: 11,
+            tty: 12,
+            tty_index: 13,
+            tty_driver: 14,
+            major: 15,
         };
         let m = Maps { rules: 3, events: 4, seen: 5, names: 6, addrs: 7, resolvers: 8, dns: 9, scratch: 10 };
         for family in [4, 6] {
@@ -610,19 +625,23 @@ mod tests {
             assert_eq!(*code.last().unwrap(), 0x95);
         }
         assert_eq!(*dns(&m).last().unwrap(), 0x95);
-        assert_eq!(EVENT, 72);
+        assert_eq!(EVENT, 80);
     }
 
     #[test]
     fn events_carry_the_address() {
         let mut b = [0u8; EVENT];
-        b[EVENT - 6..].copy_from_slice(&[0xff, 0xff, 1, 1, 1, 1]);
-        assert_eq!(Event::from_bytes(&b).unwrap().address(), Some("1.1.1.1".parse().unwrap()));
-        b[EVENT - 16..].copy_from_slice(&"2001:db8::1".parse::<std::net::Ipv6Addr>().unwrap().octets());
+        b[66..72].copy_from_slice(&[0xff, 0xff, 1, 1, 1, 1]);
+        b[72..].copy_from_slice(&[136, 0, 0, 0, 3, 0, 0, 0]);
+        let e = Event::from_bytes(&b).unwrap();
+        assert_eq!(e.address(), Some("1.1.1.1".parse().unwrap()));
+        assert_eq!((e.tty_major, e.tty_index), (136, 3));
+        b[56..72].copy_from_slice(&"2001:db8::1".parse::<std::net::Ipv6Addr>().unwrap().octets());
         assert_eq!(Event::from_bytes(&b).unwrap().address(), Some("2001:db8::1".parse().unwrap()));
-        // From an engine that does not send it yet
-        assert_eq!(Event::from_bytes(&b[..EVENT - 16]).unwrap().address(), None);
-        assert!(Event::from_bytes(&b[..EVENT - 17]).is_none());
+        // From an engine that does not send them yet
+        let e = Event::from_bytes(&b[..56]).unwrap();
+        assert_eq!((e.address(), e.tty_major), (None, 0));
+        assert!(Event::from_bytes(&b[..55]).is_none());
     }
 
     // The DNS program on a packet: a small machine with the stack, the scratch value, the socket's mark and the maps
