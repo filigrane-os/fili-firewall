@@ -124,7 +124,6 @@
   "Douane never asks. A program without a rule goes everywhere; only your rules refuse.": "Douane ne demande jamais. Un programme sans règle va partout ; seules vos règles refusent.",
   "It may not connect anywhere, not even to the local network.": "Il ne peut se connecter nulle part, pas même au réseau local.",
   "Internet and local network": "Internet et réseau local",
-  "Filter: Firefox, mail, /usr/bin…": "Filtrer : Firefox, mail, /usr/bin…",
   "For": "Pour",
   "Game server": "Serveur de jeu",
   "How Much Should Douane Ask?": "Combien Douane doit-elle demander ?",
@@ -223,5 +222,6 @@
   "A rule keeps one site at least: choose another verdict instead": "Une règle garde au moins un site : choisir plutôt un autre accès",
   "Add a site: example.org": "Ajouter un site : example.org",
   "Add": "Ajouter",
-  "Sites, separated by spaces: example.org www.example.org": "Sites, séparés par des espaces : example.org www.example.org"
+  "Sites, separated by spaces: example.org www.example.org": "Sites, séparés par des espaces : example.org www.example.org",
+  "Filter: Firefox, mail, curl…": "Filtrer : Firefox, mail, curl…"
 }

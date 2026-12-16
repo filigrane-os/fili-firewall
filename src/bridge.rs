@@ -589,6 +589,31 @@ pub fn read_state(
 
 /// The programs of the user running now (their executable, once each), without the interpreters: a rule for python would
 /// be a rule for every script
+/// The executable files of the folders of PATH, by name, the first folder winning (as the shell finds them)
+pub fn path_commands() -> Vec<(String, String)> {
+    path_commands_in(&std::env::var("PATH").unwrap_or_default())
+}
+
+fn path_commands_in(path: &str) -> Vec<(String, String)> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut names: Vec<String> = Vec::new();
+    let mut out = Vec::new();
+    for dir in path.split(':').filter(|d| d.starts_with('/')) {
+        let Ok(entries) = std::fs::read_dir(dir) else { continue };
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let p = e.path();
+            let exec = std::fs::metadata(&p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+            if !exec || names.contains(&name) {
+                continue;
+            }
+            names.push(name.clone());
+            out.push((name, p.to_string_lossy().into_owned()));
+        }
+    }
+    out
+}
+
 fn running_programs() -> Vec<String> {
     // SAFETY: plain query
     let me = unsafe { libc::getuid() };
@@ -731,9 +756,25 @@ impl qobject::Douane {
                 "key": p, "name": apps::name_of(&p, &launchers), "detail": p, "path": p, "icon": "", "running": true,
             }));
         }
+        // The commands of PATH (curl, git…): offered once something is typed, after the rest
+        for (name, p) in path_commands() {
+            if seen.contains(&p) || rules::is_interpreter(&p) {
+                continue;
+            }
+            seen.push(p.clone());
+            out.push(serde_json::json!({
+                "key": p, "name": name, "detail": p, "path": p, "icon": "", "running": false, "command": true,
+            }));
+        }
         out.sort_by(|a, b| {
-            // The applications of the launcher first, then the programs only seen running
-            let n = |v: &serde_json::Value| (v["icon"].as_str() == Some(""), v["name"].as_str().unwrap_or("").to_lowercase());
+            // The applications of the launcher first, then the programs only seen running, then the commands
+            let n = |v: &serde_json::Value| {
+                (
+                    v["command"].as_bool() == Some(true),
+                    v["icon"].as_str() == Some(""),
+                    v["name"].as_str().unwrap_or("").to_lowercase(),
+                )
+            };
             n(a).cmp(&n(b))
         });
         QString::from(&serde_json::Value::Array(out).to_string())
@@ -812,5 +853,32 @@ mod tests {
         assert_eq!(refused_v[0]["allow"], "");
         assert_eq!(refused_v[1]["count"], 7);
         assert_eq!(refused_v[1]["allow"], "none");
+    }
+    #[test]
+    fn commands_come_from_path_first_folder_first() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("douane-path-{}", std::process::id()));
+        let (a, b) = (root.join("a"), root.join("b"));
+        for d in [&a, &b] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let make = |p: std::path::PathBuf, mode: u32| {
+            std::fs::write(&p, "").unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        make(a.join("curl"), 0o755);
+        make(b.join("curl"), 0o755);
+        make(b.join("wget"), 0o755);
+        make(b.join("notes.txt"), 0o644);
+        let mut found = path_commands_in(&format!("{}:relative:{}", a.display(), b.display()));
+        found.sort();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(
+            found,
+            vec![
+                ("curl".to_string(), a.join("curl").to_string_lossy().into_owned()),
+                ("wget".to_string(), b.join("wget").to_string_lossy().into_owned()),
+            ]
+        );
     }
 }

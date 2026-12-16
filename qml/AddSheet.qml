@@ -12,7 +12,9 @@ FiliDialog {
     property string chosen: ""
     property string allow: "none"
     readonly property string filter: search.text.trim().toLowerCase()
-    readonly property var shown: candidates.filter(c => filter === "" || c.name.toLowerCase().indexOf(filter) >= 0 || c.path.toLowerCase().indexOf(filter) >= 0)
+    // The commands of PATH only once something is typed, and by their name: the list opens on the applications
+    readonly property var shown: candidates.filter(c => c.command ? filter !== "" && c.name.toLowerCase().indexOf(filter) >= 0
+        : filter === "" || c.name.toLowerCase().indexOf(filter) >= 0 || c.path.toLowerCase().indexOf(filter) >= 0)
     readonly property bool typedPath: path.text.trim().startsWith("/")
     readonly property string program: typedPath ? path.text.trim() : chosen
     readonly property bool interpreter: program !== "" && win.engine.isInterpreter(program)
@@ -33,6 +35,9 @@ FiliDialog {
         allow = "none";
         const hit = candidates.find(c => c.path === p);
         chosen = hit ? p : "";
+        // A command shows only under a filter: its name, so that the chosen row is in sight
+        if (hit && hit.command)
+            search.text = hit.name;
         path.text = p !== "" && !hit ? p : "";
         open();
         search.forceActiveFocus();
@@ -57,7 +62,7 @@ FiliDialog {
     FiliTextField {
         id: search
         width: parent.width
-        placeholder: Fili.tr("Filter: Firefox, mail, /usr/bin…")
+        placeholder: Fili.tr("Filter: Firefox, mail, curl…")
         clearable: true
         tabNext: path
         onAccepted: if (sheet.shown.length > 0) sheet.chosen = sheet.shown[0].path
