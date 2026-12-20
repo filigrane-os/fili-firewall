@@ -1,5 +1,8 @@
 // The bpf(2) system call and a small assembler for eBPF instructions, with named jump targets. The programs are written as
 // instructions (progs.rs): no compiler, no library, nothing to parse at run time, as the traffic counter of Sismographe.
+// Kernel ABI: eBPF instructions, BTF records and bpf attributes have fixed-width fields; descriptors, offsets and
+// immediates are stored as the kernel defines them, sign and width reinterpreted on purpose
+#![allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss)]
 use std::{
     ffi::CString,
     io,
@@ -30,17 +33,21 @@ impl Attr {
     pub fn new() -> Attr {
         Attr([0; 144])
     }
+    #[must_use]
     pub fn u32(mut self, at: usize, v: u32) -> Attr {
         self.0[at..at + 4].copy_from_slice(&v.to_ne_bytes());
         self
     }
+    #[must_use]
     pub fn u64(mut self, at: usize, v: u64) -> Attr {
         self.0[at..at + 8].copy_from_slice(&v.to_ne_bytes());
         self
     }
+    #[must_use]
     pub fn ptr<T>(self, at: usize, p: *const T) -> Attr {
         self.u64(at, p as usize as u64)
     }
+    #[must_use]
     pub fn name(mut self, at: usize, s: &str) -> Attr {
         let n = s.len().min(15);
         self.0[at..at + n].copy_from_slice(&s.as_bytes()[..n]);
@@ -54,6 +61,12 @@ impl Attr {
         // SAFETY: a zeroed attribute of the given size; the pointers in it outlive the call (held by the callers)
         let r = unsafe { libc::syscall(libc::SYS_bpf, cmd, self.0.as_mut_ptr(), self.0.len()) };
         if r < 0 { Err(io::Error::last_os_error()) } else { Ok(r) }
+    }
+}
+
+impl Default for Attr {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -140,7 +153,7 @@ pub const FP: Reg = 10;
 
 // struct bpf_insn: code, destination and source registers, offset, immediate
 pub fn op(code: u8, dst: Reg, src: Reg, off: i16, imm: i32) -> u64 {
-    code as u64 | ((dst | src << 4) as u64) << 8 | (off as u16 as u64) << 16 | (imm as u32 as u64) << 32
+    u64::from(code) | u64::from(dst | src << 4) << 8 | u64::from(off as u16) << 16 | u64::from(imm as u32) << 32
 }
 
 // Jump conditions (BPF_JMP or BPF_JMP32 class, immediate operand)

@@ -3,8 +3,8 @@
 //!
 //!   # What Facteur may send to the network
 //!   allow = "all"                          # all, lan (local network only) or none
-//!   why = "Fetches and sends your mail."   # one sentence, shown with the rule; why_fr translates it
-//!   why_fr = "Relève et envoie votre courrier."
+//!   why = "Fetches and sends your mail."   # one sentence, shown with the rule; `why_fr` translates it
+//!   `why_fr` = "Relève et envoie votre courrier."
 //!   program = "/usr/bin/fili-mail"         # optional: /usr/bin/<file name> when omitted
 //!
 //! A declaration counts only when its file and its program belong to root and nobody else may write them, and the program
@@ -50,7 +50,7 @@ pub fn parse(name: &str, text: &str) -> Result<Declaration, String> {
                     Verdict::parse(&value)
                         .filter(|v| *v != Verdict::Sites)
                         .ok_or_else(|| at(format!("allow must be all, lan or none, not {value}")))?,
-                )
+                );
             }
             "why" | "why_fr" => {
                 if value.chars().count() > MAX_WHY || value.contains('\n') {
@@ -162,7 +162,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("bash.toml"), "allow = \"none\"\nwhy = \"y\"\n").unwrap();
         // The tests run as a user: the folder is theirs
-        if unsafe { libc::geteuid() } != 0 {
+        if crate::sys::euid() != 0 {
             assert!(load_from(&dir, false).is_empty());
         }
         fs::remove_dir_all(&dir).unwrap();
