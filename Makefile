@@ -33,6 +33,7 @@ test: build
 
 check:
 	$(CARGO) fmt --all --check
+	$(CARGO) clippy --workspace --release --locked --all-targets -- -D warnings
 	$(MAKE) test
 
 bench:

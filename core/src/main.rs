@@ -2,6 +2,7 @@
 // loaded at boot by root; this binary loads them (root verbs) and edits the rules (user verbs).
 use fili_firewall::root::{read_rules, root_rules_path, run_root, write_atomic};
 use fili_firewall::{apps, engine, i18n::tr, rules, watch};
+use std::fmt::Write as _;
 use std::{
     env,
     io::{self, Read},
@@ -27,8 +28,7 @@ root:
 
 // The copy of the rules the kernel enforces: written by root only
 fn need_root() -> Result<(), String> {
-    // SAFETY: plain query
-    if unsafe { libc::geteuid() } != 0 {
+    if fili_firewall::sys::euid() != 0 {
         return Err(tr("this verb is for root (the service, or pkexec)", &[]));
     }
     Ok(())
@@ -139,7 +139,9 @@ fn json_string(s: &str) -> String {
         match c {
             '"' => o.push_str("\\\""),
             '\\' => o.push_str("\\\\"),
-            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(o, "\\u{:04x}", c as u32);
+            }
             c => o.push(c),
         }
     }
@@ -147,6 +149,7 @@ fn json_string(s: &str) -> String {
     o
 }
 
+#[allow(clippy::too_many_lines)] // one branch per sub-verb of `rule`
 fn rule_verb(args: &[String]) -> Result<(), String> {
     let launchers = apps::launchers();
     let mut r = user_rules()?;
@@ -173,7 +176,7 @@ fn rule_verb(args: &[String]) -> Result<(), String> {
             if !rest.is_empty() {
                 return Err(USAGE.into());
             }
-            if (allow == rules::Verdict::Sites) != !sites.is_empty() {
+            if (allow == rules::Verdict::Sites) == sites.is_empty() {
                 return Err(tr("sites needs at least one --site NAME, and --site only goes with sites", &[]));
             }
             let exists = r.apps.contains_key(&path);
@@ -231,9 +234,8 @@ fn rule_verb(args: &[String]) -> Result<(), String> {
         [v, rest @ ..] if v == "list" => {
             let json = matches!(rest, [f] if f == "--json");
             // The user's rules, then what the applications declare for the other programs (origin "package")
-            let mut all = r.declared.clone();
-            all.retain(|p, _| !r.apps.contains_key(p));
-            all.extend(r.apps.clone());
+            let all: std::collections::BTreeMap<&String, &rules::Rule> =
+                r.declared.iter().filter(|(p, _)| !r.apps.contains_key(*p)).chain(r.apps.iter()).collect();
             if json {
                 let items: Vec<String> = all
                     .iter()
@@ -299,8 +301,8 @@ fn refusals_verb(args: &[String]) -> Result<(), String> {
     let counts = watch::read_counts(&watch::state_dir().join("refusals.tsv"));
     let mut all: Vec<&String> = counts.keys().map(|(d, _)| d).collect();
     all.dedup();
-    let since = all.iter().rev().nth(days - 1).map(|d| d.as_str()).unwrap_or("");
-    let mut per: std::collections::BTreeMap<&str, u64> = Default::default();
+    let since = all.iter().rev().nth(days - 1).map_or("", |d| d.as_str());
+    let mut per: std::collections::BTreeMap<&str, u64> = std::collections::BTreeMap::default();
     for ((d, p), n) in &counts {
         if d.as_str() >= since {
             *per.entry(p).or_insert(0) += n;

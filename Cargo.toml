@@ -45,3 +45,23 @@ debug = 0
 
 [build-dependencies]
 cxx-qt-build = "0.10.0"
+
+# Rust rules of the fili-* apps: clippy pedantic and perf clean (the CI runs clippy with -D warnings), and no unsafe
+# outside the modules that talk to C or C++ (they opt in with #[allow(unsafe_code)], each block with a SAFETY comment).
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+perf = { level = "warn", priority = -1 }
+# Pedantic lints that only add noise in an application (no public API): every fallible or panicking function would
+# need a doc section, every pure function #[must_use]
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
+module_name_repetitions = "allow"
+# assert_eq!(v, [] as [T; 0]) reads worse than assert!(v.is_empty()) in the tests
+assert_is_empty = "allow"
+
+[lints]
+workspace = true

@@ -12,7 +12,7 @@ pub fn root_rules_path() -> String {
     env::var("FILI_FIREWALL_ROOT_RULES").unwrap_or_else(|_| "/etc/filigrane/fili-firewall.toml".into())
 }
 
-/// A rules file, with what the applications declare beside it (rules::Rules::declared)
+/// A rules file, with what the applications declare beside it (`rules::Rules::declared`)
 pub fn read_rules(path: &Path) -> Result<rules::Rules, String> {
     let mut r = match fs::read_to_string(path) {
         Ok(t) => rules::parse(&t).map_err(|e| format!("{}: {e}", path.display()))?,
@@ -55,7 +55,7 @@ pub fn run_root(args: &[&str], input: Option<&str>) -> Result<(), String> {
     match status.code() {
         Some(0) => Ok(()),
         // pkexec: the password was not given, or polkit said no
-        Some(126) | Some(127) if how == "pkexec" => Err(tr("not authorised", &[])),
+        Some(126 | 127) if how == "pkexec" => Err(tr("not authorised", &[])),
         _ => Err(tr("the change was not applied", &[])),
     }
 }

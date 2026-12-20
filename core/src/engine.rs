@@ -3,6 +3,7 @@
 // removing that folder detaches it all. Run as root, once at boot (runit service `fili-firewall`), then after each change of
 // the rules; nothing of ours stays running as root.
 use crate::{bpf, btf, ident, progs, rules};
+use std::fmt::Write as _;
 use std::{
     ffi::CString,
     fs, io, mem,
@@ -11,8 +12,23 @@ use std::{
     path::Path,
 };
 
+/// The size of a scratch record, as the kernel takes it (272 bytes: the cast cannot truncate)
+#[allow(clippy::cast_possible_truncation)]
+const SCRATCH: u32 = progs::SCRATCH as u32;
+
+/// One path per line, each ended by a newline
+fn lines<S: AsRef<str>>(list: &[S]) -> String {
+    list.iter().fold(String::new(), |mut out, p| {
+        out.push_str(p.as_ref());
+        out.push('\n');
+        out
+    })
+}
+
 pub const BPFFS: &str = "/sys/fs/bpf";
 pub const ROOT_CGROUP: &str = "/sys/fs/cgroup";
+// 512 rules: the cast cannot truncate (checked at compile time below)
+#[allow(clippy::cast_possible_truncation)]
 pub const RULES_ENTRIES: u32 = rules::MAX_RULES as u32 * 2;
 pub const SEEN_ENTRIES: u32 = 4096;
 pub const EVENTS_SIZE: u32 = 64 * 1024;
@@ -75,12 +91,12 @@ fn step<T>(what: &str, r: io::Result<T>) -> io::Result<T> {
 }
 
 fn mount_bpffs() -> io::Result<()> {
-    const BPF_FS_MAGIC: i64 = 0xcafe4a11;
+    const BPF_FS_MAGIC: i64 = 0xcafe_4a11;
     let path = CString::new(BPFFS)?;
     // SAFETY: statfs fills the zeroed structure; mount reads constant strings
     unsafe {
         let mut s: libc::statfs = mem::zeroed();
-        if libc::statfs(path.as_ptr(), &mut s) == 0 && s.f_type as i64 == BPF_FS_MAGIC {
+        if libc::statfs(path.as_ptr(), &raw mut s) == 0 && s.f_type as i64 == BPF_FS_MAGIC {
             return Ok(());
         }
         let flags = libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
@@ -156,7 +172,7 @@ pub fn allow_once(path: &str, r: &rules::Rules) -> io::Result<()> {
     if !list.iter().any(|p| p == path) {
         list.push(path.to_string());
     }
-    fs::write(once_path(), list.iter().map(|p| format!("{p}\n")).collect::<String>())?;
+    fs::write(once_path(), lines(&list))?;
     sync_or_reload(r).map(|_| ())
 }
 
@@ -194,12 +210,11 @@ fn attach(cgroup: &str, fields: &btf::Fields) -> io::Result<()> {
     let events = step("events", bpf::map(bpf::RINGBUF, 0, 0, EVENTS_SIZE, "fw_events"))?;
     // The programs announced since boot (medium mode); held by the programs, no pin
     let seen = step("seen map", bpf::map(bpf::LRU_HASH, 16, 8, SEEN_ENTRIES, "fw_seen"))?;
-    let names =
-        step("names map", bpf::map_flags(bpf::HASH, progs::SCRATCH as u32, 4, NAMES_ENTRIES, bpf::NO_PREALLOC, "fw_names"))?;
+    let names = step("names map", bpf::map_flags(bpf::HASH, SCRATCH, 4, NAMES_ENTRIES, bpf::NO_PREALLOC, "fw_names"))?;
     let addrs = step("addrs map", bpf::map(bpf::LRU_HASH, 32, 8, ADDRS_ENTRIES, "fw_addrs"))?;
     let resolvers = step("resolvers map", bpf::map(bpf::HASH, 16, 4, RESOLVERS_ENTRIES, "fw_resolvers"))?;
     let dns = step("dns map", bpf::map(bpf::LRU_HASH, 8, 16, DNS_ENTRIES, "fw_dns"))?;
-    let scratch = step("scratch map", bpf::map(bpf::PERCPU_ARRAY, 4, progs::SCRATCH as u32, 1, "fw_scratch"))?;
+    let scratch = step("scratch map", bpf::map(bpf::PERCPU_ARRAY, 4, SCRATCH, 1, "fw_scratch"))?;
     let maps = progs::Maps {
         rules: rules.as_raw_fd(),
         events: events.as_raw_fd(),
@@ -279,7 +294,7 @@ pub fn sync(r: &rules::Rules) -> io::Result<Vec<String>> {
         }
         let now = fs::canonicalize(path).ok();
         if let Some(now) = &now {
-            targets.push_str(&format!("{path}\t{}\n", now.display()));
+            let _ = writeln!(targets, "{path}\t{}", now.display());
         }
         for old in before.lines().filter_map(|l| l.split_once('\t')).filter(|(p, _)| p == path).map(|(_, t)| t) {
             if now.as_deref().is_some_and(|n| n == Path::new(old)) {
@@ -290,7 +305,7 @@ pub fn sync(r: &rules::Rules) -> io::Result<Vec<String>> {
             {
                 want.push((progs::key(id.dev, id.ino), progs::value(rule.allow.kernel(), id.generation.unwrap_or(progs::ANY))));
                 sites.push((progs::key(id.dev, id.ino), &rule.sites));
-                targets.push_str(&format!("{path}\t{old}\n"));
+                let _ = writeln!(targets, "{path}\t{old}");
             }
         }
     }
@@ -341,7 +356,7 @@ pub fn sync(r: &rules::Rules) -> io::Result<Vec<String>> {
         kept.push(path);
     }
     if kept != once_list() {
-        let _ = fs::write(once_path(), kept.iter().map(|p| format!("{p}\n")).collect::<String>());
+        let _ = fs::write(once_path(), lines(&kept));
     }
     for k in bpf::keys(&map, 16)? {
         if !want.iter().any(|(w, _)| w[..] == k[..]) {

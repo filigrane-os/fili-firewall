@@ -47,6 +47,7 @@ impl Ring {
 
     /// Entries after number `seq` (0: all of them) and the number of the last one.
     pub fn since(&self, seq: u64) -> (u64, Vec<(u8, String)>) {
+        // Copies: the caller serialises them after the lock of the log is released
         let out = self.entries.iter().filter(|(n, _, _)| *n > seq).map(|(_, l, t)| (*l, t.clone())).collect();
         (self.next, out)
     }
@@ -85,10 +86,8 @@ fn open(path: &PathBuf) -> Option<fs::File> {
 fn clock() -> String {
     // Local time, to the millisecond
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-    let secs = now.as_secs() as libc::time_t;
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe { libc::localtime_r(&secs, &mut tm) };
-    format!("{:02}:{:02}:{:02}.{:03}", tm.tm_hour, tm.tm_min, tm.tm_sec, now.subsec_millis())
+    let (h, m, s) = crate::sys::local_hms(i64::try_from(now.as_secs()).unwrap_or(i64::MAX));
+    format!("{h:02}:{m:02}:{s:02}.{:03}", now.subsec_millis())
 }
 
 fn level_name(level: u8) -> &'static str {
@@ -134,6 +133,7 @@ pub fn clear() {
 }
 
 pub fn path() -> PathBuf {
+    // A copy: the path cannot outlive the lock of the log
     STATE.get().and_then(|s| s.lock().ok()).map(|s| s.path.clone()).unwrap_or_default()
 }
 
@@ -169,11 +169,11 @@ impl Log for Logger {
 pub fn init(app: &str, repo: &str, version: &str, incidents: bool) {
     let path = log_path(app);
     // A file left big by a previous run is rotated now
-    if fs::metadata(&path).map(|m| m.len() > FILE_MAX).unwrap_or(false) {
+    if fs::metadata(&path).is_ok_and(|m| m.len() > FILE_MAX) {
         let _ = fs::rename(&path, path.with_extension("log.1"));
     }
     let file = open(&path);
-    let written = file.as_ref().and_then(|f| f.metadata().ok()).map(|m| m.len()).unwrap_or(0);
+    let written = file.as_ref().and_then(|f| f.metadata().ok()).map_or(0, |m| m.len());
     let _ = STATE.set(Mutex::new(State {
         ring: Ring::default(),
         file,
@@ -209,17 +209,17 @@ const INCIDENTS_PER_RUN: usize = 3;
 const DAY: u64 = 24 * 3600;
 
 fn now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 /// Signature of a problem: its kind and its first line with the digits (lines, addresses, counters) levelled, so that the same
 /// problem has the same signature on every machine and every run. FNV-1a, 16 hex digits.
 pub fn signature(kind: &str, message: &str) -> String {
     let first: String = message.lines().next().unwrap_or("").chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect();
-    let mut hash: u64 = 0xcbf29ce484222325;
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for b in kind.bytes().chain([0]).chain(first.bytes()) {
         hash ^= u64::from(b);
-        hash = hash.wrapping_mul(0x100000001b3);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
     }
     format!("{hash:016x}")
 }
@@ -263,10 +263,12 @@ pub fn incident(kind: &str, message: &str, manual: bool) -> Option<String> {
     {
         return None;
     }
+    // Kept for the rest of the run (one incident per problem); `sig` still goes into the record
     state.emitted.push(sig.clone());
     let id = format!("{}-{}-{}", state.app, now(), &sig[..8]);
-    let log: Vec<String> =
-        state.ring.since(0).1.into_iter().rev().take(200).map(|(_, t)| t).collect::<Vec<_>>().into_iter().rev().collect();
+    // The last 200 lines, oldest first: only those are copied, not the whole ring
+    let entries = &state.ring.entries;
+    let log: Vec<&str> = entries.iter().skip(entries.len().saturating_sub(200)).map(|(_, _, t)| t.as_str()).collect();
     let record = serde_json::json!({
         "id": id, "app": state.app, "repo": state.repo, "version": state.version, "kind": kind, "signature": sig,
         "message": message, "when": now(), "state": "new", "system": system_line(), "log": log,
@@ -302,17 +304,6 @@ fn is_bug(level: u8, message: &str) -> bool {
             .any(|p| message.contains(p)))
 }
 
-// Qt has no Rust API to install a message handler (cxx-qt-lib only formats messages), so the function is declared here by its
-// symbol in libQt6Core: qInstallMessageHandler(QtMessageHandler), whose handler takes (QtMsgType, const QMessageLogContext &,
-// const QString &): C++ references are plain pointers in the C calling convention, and QtMsgType is an int. The symbol is
-// checked at link time: if a Qt version renames it, the build fails instead of silently losing the messages.
-type QtHandler = extern "C" fn(QtMsgType, &QMessageLogContext<'_>, &QString);
-
-unsafe extern "C" {
-    #[link_name = "_Z22qInstallMessageHandlerPFv9QtMsgTypeRK18QMessageLogContextRK7QStringE"]
-    fn q_install_message_handler(handler: Option<QtHandler>) -> Option<QtHandler>;
-}
-
 extern "C" fn qt_handler(kind: QtMsgType, context: &QMessageLogContext<'_>, message: &QString) {
     // What Qt's own handler would print (file and line of a QML error included), then the entry of the log
     eprintln!("{}", q_format_log_message(kind, context, message));
@@ -337,7 +328,7 @@ extern "C" fn qt_handler(kind: QtMsgType, context: &QMessageLogContext<'_>, mess
 
 /// Routes the messages of Qt (QML errors and warnings, console.log) into the log; they still reach stderr.
 pub fn capture_qt() {
-    unsafe { q_install_message_handler(Some(qt_handler)) };
+    crate::sys::install_qt_message_handler(qt_handler);
 }
 
 #[cfg(test)]

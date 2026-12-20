@@ -212,11 +212,11 @@ fn ui_store(key: &str, value: &str) {
 
 // State of fili-theme ("light" or "dark"), like FiliTheme.qml of the fili-shell
 fn read_light() -> bool {
-    std::fs::read_to_string(state_dir().join("theme")).map(|t| t.trim() == "light").unwrap_or(false)
+    std::fs::read_to_string(state_dir().join("theme")).is_ok_and(|t| t.trim() == "light")
 }
 
 fn read_accent() -> String {
-    std::fs::read_to_string(state_dir().join("accent")).map(|t| t.trim().to_string()).unwrap_or_else(|_| "default".into())
+    std::fs::read_to_string(state_dir().join("accent")).map_or_else(|_| "default".into(), |t| t.trim().to_string())
 }
 
 pub fn args() -> Vec<String> {
@@ -228,19 +228,11 @@ pub fn args() -> Vec<String> {
 fn watch_dir(dir: PathBuf, then: impl Fn() -> bool + Send + 'static) {
     std::thread::spawn(move || {
         let _ = std::fs::create_dir_all(&dir);
-        let Ok(c) = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()) else { return };
-        let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
-        if fd < 0
-            || unsafe { libc::inotify_add_watch(fd, c.as_ptr(), libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO | libc::IN_CREATE) } < 0
-        {
+        let Some(mut events) = crate::sys::inotify(&dir, libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO | libc::IN_CREATE) else {
             return;
-        }
+        };
         let mut buf = [0u8; 4096];
-        loop {
-            if unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) } <= 0 || !then() {
-                return;
-            }
-        }
+        while matches!(std::io::Read::read(&mut events, &mut buf), Ok(n) if n > 0) && then() {}
     });
 }
 
@@ -289,6 +281,8 @@ impl cxx_qt::Initialize for qobject::Fili {
     }
 }
 
+// QML invokables: cxx-qt exposes them as methods of the object, used or not
+#[expect(clippy::unused_self)]
 impl qobject::Fili {
     pub fn reply(&self, id: i32, answer: &QString) {
         crate::ctl::reply(id, &answer.to_string());
@@ -368,7 +362,7 @@ impl qobject::Fili {
     }
 
     pub fn logs(&self, since: i32) -> QString {
-        let (seq, entries) = crate::logs::since(since.max(0) as u64);
+        let (seq, entries) = crate::logs::since(u64::from(since.max(0).unsigned_abs()));
         QString::from(&serde_json::json!({ "seq": seq, "entries": entries }).to_string())
     }
 
@@ -427,6 +421,8 @@ impl qobject::Fili {
 
 // ---- Douane: what the window reads and changes ----------------------------------------------------------------------
 
+// One flag per property the QML binds to
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Default)]
 pub struct DouaneRust {
     rules: QString,
@@ -441,7 +437,7 @@ pub struct DouaneRust {
     again: bool,
 }
 
-/// The engine: FILI_FIREWALL_ENGINE, else next to this program (an installed package, `make run`), else from PATH
+/// The engine: `FILI_FIREWALL_ENGINE`, else next to this program (an installed package, `make run`), else from PATH
 fn engine_bin() -> PathBuf {
     if let Some(p) = std::env::var_os("FILI_FIREWALL_ENGINE").filter(|p| !p.is_empty()) {
         return PathBuf::from(p);
@@ -453,7 +449,7 @@ fn engine_bin() -> PathBuf {
         .unwrap_or_else(|| "fili-firewall-engine".into())
 }
 
-/// The incoming firewall of Filigrane (`fili-firewall`, a script of the distribution); FILI_FIREWALL_CLI for the tests
+/// The incoming firewall of Filigrane (`fili-firewall`, a script of the distribution); `FILI_FIREWALL_CLI` for the tests
 fn incoming_bin() -> Option<PathBuf> {
     match std::env::var_os("FILI_FIREWALL_CLI").filter(|p| !p.is_empty()) {
         Some(p) => Some(PathBuf::from(p)),
@@ -507,22 +503,16 @@ fn last_days(today: &str, n: usize) -> Vec<String> {
 fn day_to_time(day: &str) -> Option<i64> {
     let mut f = day.split('-').map(|x| x.parse::<i32>().ok());
     let (y, m, d) = (f.next()??, f.next()??, f.next()??);
-    // SAFETY: a plain struct for timegm
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    tm.tm_year = y - 1900;
-    tm.tm_mon = m - 1;
-    tm.tm_mday = d;
-    tm.tm_hour = 12;
-    // SAFETY: tm is initialised
-    Some(unsafe { libc::timegm(&mut tm) })
+    Some(fili_firewall::sys::utc_noon(y, m, d))
 }
 
 fn time_to_day(t: i64) -> String {
-    // SAFETY: a plain struct filled by gmtime_r
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe { libc::gmtime_r(&t, &mut tm) };
-    format!("{:04}-{:02}-{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday)
+    let (y, m, d) = fili_firewall::sys::utc_ymd(t);
+    format!("{y:04}-{m:02}-{d:02}")
 }
+
+/// Per program: refusals in 30 days, in the week, the last day, the days
+type Usage<'a> = (u64, u64, &'a str, Vec<(&'a str, u64)>);
 
 /// Everything the window shows: (rules, mode, refusals, loaded)
 pub fn read_state(
@@ -534,26 +524,27 @@ pub fn read_state(
     let week = last_days(today, 7);
     let since = week.first().cloned().unwrap_or_default();
     // Per program: total of 30 days, of the week, the last day, the days
-    let mut per: BTreeMap<&str, (u64, u64, String, Vec<(String, u64)>)> = BTreeMap::new();
+    // Borrowed from `counts`: this runs on every refresh of the window
+    let mut per: BTreeMap<&str, Usage<'_>> = BTreeMap::new();
     for ((day, prog), n) in counts {
         let e = per.entry(prog.as_str()).or_default();
         e.0 += n;
         if *day >= since {
             e.1 += n;
         }
-        if *day > e.2 {
-            e.2 = day.clone();
+        if day.as_str() > e.2 {
+            e.2 = day.as_str();
         }
-        e.3.push((day.clone(), *n));
+        e.3.push((day.as_str(), *n));
     }
-    // The user's rules, then what the applications declare for the other programs (origin "package")
-    let mut all = r.declared.clone();
-    all.retain(|p, _| !r.apps.contains_key(p));
-    all.extend(r.apps.clone());
+    // The user's rules, then what the applications declare for the other programs (origin "package"); borrowed, not
+    // copied
+    let all: BTreeMap<&str, &rules::Rule> =
+        r.declared.iter().filter(|(p, _)| !r.apps.contains_key(*p)).chain(r.apps.iter()).map(|(p, x)| (p.as_str(), x)).collect();
     let rules_json: Vec<serde_json::Value> = all
         .iter()
         .map(|(p, x)| {
-            let c = per.get(p.as_str());
+            let c = per.get(*p);
             serde_json::json!({
                 "program": p,
                 "name": apps::name_of(p, launchers),
@@ -564,7 +555,7 @@ pub fn read_state(
                 "date": x.date,
                 "found": Path::new(p).exists(),
                 "week": c.map_or(0, |c| c.1),
-                "last": c.map_or(String::new(), |c| c.2.clone()),
+                "last": c.map_or("", |c| c.2),
             })
         })
         .collect();
@@ -615,8 +606,8 @@ fn path_commands_in(path: &str) -> Vec<(String, String)> {
 }
 
 fn running_programs() -> Vec<String> {
-    // SAFETY: plain query
-    let me = unsafe { libc::getuid() };
+    use std::os::unix::fs::MetadataExt;
+    let me = fili_firewall::sys::uid();
     let mut out: Vec<String> = Vec::new();
     let Ok(dir) = std::fs::read_dir("/proc") else { return out };
     for e in dir.flatten() {
@@ -624,7 +615,6 @@ fn running_programs() -> Vec<String> {
         if !name.to_string_lossy().bytes().all(|b| b.is_ascii_digit()) {
             continue;
         }
-        use std::os::unix::fs::MetadataExt;
         if e.metadata().map(|m| m.uid()).ok() != Some(me) {
             continue;
         }
@@ -658,6 +648,8 @@ fn run_tool(bin: &Path, args: &[String]) -> (bool, String) {
     }
 }
 
+// QML invokables: cxx-qt exposes them as methods of the object, used or not
+#[expect(clippy::unused_self)]
 impl qobject::Douane {
     pub fn reload(mut self: Pin<&mut Self>) {
         if self.reading {
@@ -809,7 +801,7 @@ impl cxx_qt::Initialize for qobject::Douane {
             if dir.starts_with("/etc") && !dir.is_dir() {
                 continue;
             }
-            watch_dir(dir, move || qt.queue(|d| d.reload()).is_ok());
+            watch_dir(dir, move || qt.queue(qobject::Douane::reload).is_ok());
         }
     }
 }

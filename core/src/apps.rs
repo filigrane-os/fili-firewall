@@ -5,8 +5,7 @@ use std::{env, fs, path::Path, path::PathBuf};
 
 fn data_dirs() -> Vec<PathBuf> {
     let home = env::var("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(env::var("HOME").unwrap_or_default()).join(".local/share"));
+        .map_or_else(|_| PathBuf::from(env::var("HOME").unwrap_or_default()).join(".local/share"), PathBuf::from);
     let system = env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
     std::iter::once(home).chain(system.split(':').filter(|s| !s.is_empty()).map(PathBuf::from)).collect()
 }
@@ -64,7 +63,7 @@ pub fn stable(real: &Path) -> PathBuf {
 
 fn link_in(real: &Path, dirs: &[PathBuf]) -> Option<PathBuf> {
     for dir in dirs {
-        let Ok(entries) = fs::read_dir(&dir) else { continue };
+        let Ok(entries) = fs::read_dir(dir) else { continue };
         for e in entries.flatten() {
             let p = e.path();
             if p.is_symlink() && fs::canonicalize(&p).is_ok_and(|c| c == real) {
@@ -122,8 +121,7 @@ pub fn name_of(path: &str, launchers: &[Launcher]) -> String {
     launchers
         .iter()
         .find(|l| l.exec == Path::new(path))
-        .map(|l| l.name.clone())
-        .unwrap_or_else(|| path.rsplit('/').next().unwrap_or(path).to_string())
+        .map_or_else(|| path.rsplit('/').next().unwrap_or(path).to_string(), |l| l.name.clone())
 }
 
 // What the user typed: a path, a command in PATH, a launcher id (fili-preview) or an application name (Épreuve)
@@ -150,8 +148,8 @@ mod tests {
         fs::write(versions.join("2.1.348"), "").unwrap();
         std::os::unix::fs::symlink(versions.join("2.1.348"), bin.join("claude")).unwrap();
         let real = fs::canonicalize(versions.join("2.1.348")).unwrap();
-        assert_eq!(link_in(&real, &[bin.clone()]), Some(bin.join("claude")));
-        assert_eq!(link_in(&real, &[versions.clone()]), None);
+        assert_eq!(link_in(&real, std::slice::from_ref(&bin)), Some(bin.join("claude")));
+        assert_eq!(link_in(&real, std::slice::from_ref(&versions)), None);
         fs::remove_dir_all(&dir).unwrap();
     }
 

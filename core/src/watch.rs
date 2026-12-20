@@ -8,7 +8,11 @@
 // answer becomes a rule of origin "asked" (`fili-firewall-engine rule answer`), and allowing asks for the password. It also watches the folders of the programs that have a rule: a package update puts a
 // new file (a new inode) in place, and the kernel would no longer recognise the program; the watcher then asks root to read
 // the rules again (`refresh`, allowed without a password, it changes nothing but the map).
+// Kernel ABI: eBPF instructions, BTF records and bpf attributes have fixed-width fields; descriptors, offsets and
+// immediates are stored as the kernel defines them, sign and width reinterpreted on purpose
+#![allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss)]
 use crate::{apps, bpf, engine, i18n::tr, ident, progs, rules};
+use std::fmt::Write as _;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     env, fs, io,
@@ -21,20 +25,14 @@ use std::{
 
 pub fn state_dir() -> PathBuf {
     let base = env::var("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(env::var("HOME").unwrap_or_default()).join(".local/state"));
+        .map_or_else(|_| PathBuf::from(env::var("HOME").unwrap_or_default()).join(".local/state"), PathBuf::from);
     base.join("filigrane/fili-firewall")
 }
 
 pub fn today() -> String {
-    let secs = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) as libc::time_t;
-    // SAFETY: localtime_r fills the zeroed structure
-    let tm = unsafe {
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&secs, &mut tm);
-        tm
-    };
-    format!("{:04}-{:02}-{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday)
+    let secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+    let (y, m, d) = crate::sys::local_ymd(secs);
+    format!("{y:04}-{m:02}-{d:02}")
 }
 
 // ---- counts: "day<TAB>program<TAB>count", the last 30 days ----
@@ -45,10 +43,10 @@ pub fn read_counts(path: &Path) -> Counts {
     let mut c = Counts::new();
     for line in fs::read_to_string(path).unwrap_or_default().lines() {
         let f: Vec<&str> = line.split('\t').collect();
-        if let [day, prog, n] = f[..] {
-            if let Ok(n) = n.parse() {
-                c.insert((day.to_string(), prog.to_string()), n);
-            }
+        if let [day, prog, n] = f[..]
+            && let Ok(n) = n.parse()
+        {
+            c.insert((day.to_string(), prog.to_string()), n);
         }
     }
     c
@@ -57,8 +55,11 @@ pub fn read_counts(path: &Path) -> Counts {
 fn write_counts(path: &Path, c: &Counts) -> io::Result<()> {
     let mut days: Vec<&String> = c.keys().map(|(d, _)| d).collect();
     days.dedup();
-    let keep = days.iter().rev().nth(29).map(|d| d.as_str()).unwrap_or("");
-    let text: String = c.iter().filter(|((d, _), _)| d.as_str() >= keep).map(|((d, p), n)| format!("{d}\t{p}\t{n}\n")).collect();
+    let keep = days.iter().rev().nth(29).map_or("", |d| d.as_str());
+    let text = c.iter().filter(|((d, _), _)| d.as_str() >= keep).fold(String::new(), |mut text, ((d, p), n)| {
+        let _ = writeln!(text, "{d}\t{p}\t{n}");
+        text
+    });
     fs::create_dir_all(path.parent().unwrap())?;
     let tmp = path.with_extension("tmp");
     fs::write(&tmp, text)?;
@@ -94,7 +95,7 @@ impl Ring {
             }
             Ok(Ring {
                 fd,
-                consumer: c as *mut u64,
+                consumer: c.cast::<u64>(),
                 producer: p as *const u64,
                 data: (p as *const u8).add(page),
                 mask: size as u64 - 1,
@@ -117,7 +118,9 @@ impl Ring {
                     break;
                 }
                 let head = self.data.add((cons & self.mask) as usize);
-                let len = std::ptr::read_volatile(head as *const u32);
+                // The kernel aligns every record header of the ring buffer to 8 bytes
+                #[allow(clippy::cast_ptr_alignment)]
+                let len = std::ptr::read_volatile(head.cast::<u32>());
                 if len & BUSY != 0 {
                     break;
                 }
@@ -163,8 +166,7 @@ fn by_name(e: &progs::Event) -> Option<String> {
 
 pub fn user_rules_path() -> PathBuf {
     let base = env::var("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(env::var("HOME").unwrap_or_default()).join(".config"));
+        .map_or_else(|_| PathBuf::from(env::var("HOME").unwrap_or_default()).join(".config"), PathBuf::from);
     base.join("filigrane/fili-firewall.toml")
 }
 
@@ -233,7 +235,9 @@ fn json_string(s: &str) -> String {
         match c {
             '"' => o.push_str("\\\""),
             '\\' => o.push_str("\\\\"),
-            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(o, "\\u{:04x}", c as u32);
+            }
             c => o.push(c),
         }
     }
@@ -269,7 +273,11 @@ impl Notifier {
         if !self.announced.insert(path.clone()) {
             return;
         }
-        let text: String = self.announced.iter().map(|p| format!("{p}\n")).collect();
+        let text = self.announced.iter().fold(String::new(), |mut text, p| {
+            text.push_str(p);
+            text.push('\n');
+            text
+        });
         let _ = fs::create_dir_all(state_dir()).and_then(|()| fs::write(announced_path(), text));
         let name = apps::name_of(&path, &self.launchers);
         ask(
@@ -293,7 +301,7 @@ impl Notifier {
         if e.unruled != progs::UNRULED && self.tell_terminal(e, &path) {
             return;
         }
-        let every = if mode() == rules::Mode::Light { Duration::from_secs(86400) } else { Duration::from_secs(3600) };
+        let every = if mode() == rules::Mode::Light { Duration::from_hours(24) } else { Duration::from_secs(3600) };
         let to = (path.clone(), e.address());
         if self.last_to.get(&to).is_some_and(|t| t.elapsed() < every)
             || self.last.get(&path).is_some_and(|t| t.elapsed() < Duration::from_secs(60))
@@ -307,22 +315,22 @@ impl Notifier {
         self.last.insert(path.clone(), Instant::now());
         self.last_to.insert(to, Instant::now());
         // Strict: no rule yet, so a question; the answer is the rule
-        if e.unruled == progs::UNRULED {
-            if let Some(asked) = program_to_ask(e) {
-                let name = apps::name_of(&asked, &self.launchers);
-                ask(
-                    &tr("{} wants the network", &[&name]),
-                    &tr("No rule yet, so its connection was refused. Your answer becomes its rule.", &[]),
-                    &[
-                        ("once", tr("Allow once", &[])),
-                        ("all", tr("Always allow", &[])),
-                        ("lan", tr("Local network only", &[])),
-                        ("none", tr("Never", &[])),
-                    ],
-                    &asked,
-                );
-                return;
-            }
+        if e.unruled == progs::UNRULED
+            && let Some(asked) = program_to_ask(e)
+        {
+            let name = apps::name_of(&asked, &self.launchers);
+            ask(
+                &tr("{} wants the network", &[&name]),
+                &tr("No rule yet, so its connection was refused. Your answer becomes its rule.", &[]),
+                &[
+                    ("once", tr("Allow once", &[])),
+                    ("all", tr("Always allow", &[])),
+                    ("lan", tr("Local network only", &[])),
+                    ("none", tr("Never", &[])),
+                ],
+                &asked,
+            );
+            return;
         }
         let name = apps::name_of(&path, &self.launchers);
         let body = if e.unruled == progs::UNRULED {
@@ -341,17 +349,17 @@ impl Notifier {
     // One line in the controlling terminal of the refused process, once per process; false when it has none (or one
     // that is not the user's)
     fn tell_terminal(&mut self, e: &progs::Event, path: &str) -> bool {
+        use std::io::Write;
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
         let Some(tty) = terminal_of(e) else { return false };
         self.told.retain(|_, t| t.elapsed() < Duration::from_secs(60));
         if self.told.contains_key(&e.pid) {
             return true;
         }
-        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
         let Ok(mut f) = fs::OpenOptions::new().write(true).custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK).open(&tty) else {
             return false;
         };
-        // SAFETY: getuid has no failure
-        if f.metadata().map_or(true, |m| m.uid() != unsafe { libc::getuid() }) {
+        if f.metadata().map_or(true, |m| m.uid() != crate::sys::uid()) {
             return false;
         }
         let name = apps::name_of(path, &self.launchers);
@@ -361,7 +369,6 @@ impl Notifier {
             why(e, &sites_of(path)),
             tr("Change the rule in Douane, or: fili-firewall rule set {}", &[path])
         );
-        use std::io::Write;
         if f.write_all(line.as_bytes()).is_err() {
             return false;
         }
@@ -457,6 +464,7 @@ fn pin_inode() -> Option<u64> {
     fs::metadata(engine::events_pin()).ok().map(|m| m.ino())
 }
 
+#[allow(clippy::too_many_lines)] // the loop of the watcher: set-up, then one branch per source of events
 pub fn run() -> io::Result<()> {
     let mut ring = loop {
         match Ring::open() {
@@ -474,7 +482,7 @@ pub fn run() -> io::Result<()> {
     for (fd, tag) in [(ring.fd.as_raw_fd(), 0u64), (ino, 1u64)] {
         let mut ev = libc::epoll_event { events: libc::EPOLLIN as u32, u64: tag };
         // SAFETY: valid descriptors
-        if unsafe { libc::epoll_ctl(ep, libc::EPOLL_CTL_ADD, fd, &mut ev) } != 0 {
+        if unsafe { libc::epoll_ctl(ep, libc::EPOLL_CTL_ADD, fd, &raw mut ev) } != 0 {
             return Err(io::Error::last_os_error());
         }
     }
@@ -512,7 +520,7 @@ pub fn run() -> io::Result<()> {
                 // SAFETY: valid descriptors; the old one is removed before it is closed
                 unsafe {
                     libc::epoll_ctl(ep, libc::EPOLL_CTL_DEL, ring.fd.as_raw_fd(), std::ptr::null_mut());
-                    libc::epoll_ctl(ep, libc::EPOLL_CTL_ADD, new.fd.as_raw_fd(), &mut ev);
+                    libc::epoll_ctl(ep, libc::EPOLL_CTL_ADD, new.fd.as_raw_fd(), &raw mut ev);
                 }
                 ring = new;
                 ring_pin = now;
@@ -603,7 +611,7 @@ mod tests {
 
     #[test]
     fn refusals_say_why_and_where() {
-        let e = |verdict, addr: [u8; 16]| progs::Event { verdict, port: 443u16.to_be() as u32, addr, ..Default::default() };
+        let e = |verdict, addr: [u8; 16]| progs::Event { verdict, port: u32::from(443u16.to_be()), addr, ..Default::default() };
         let mut v4 = [0u8; 16];
         v4[10..].copy_from_slice(&[0xff, 0xff, 185, 15, 59, 224]);
         let v6: [u8; 16] = "2001:db8::1".parse::<std::net::Ipv6Addr>().unwrap().octets();
