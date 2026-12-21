@@ -1,6 +1,6 @@
 // Douane (fili-firewall): which program may send what to the network. The engine is a set of programs in the kernel,
 // loaded at boot by root; this binary loads them (root verbs) and edits the rules (user verbs).
-use fili_firewall::root::{read_rules, root_rules_path, run_root, write_atomic};
+use fili_firewall::root::{off_mark_path, read_rules, root_rules_path, run_root, write_atomic};
 use fili_firewall::{apps, engine, i18n::tr, rules, watch};
 use std::fmt::Write as _;
 use std::{
@@ -21,6 +21,7 @@ const USAGE: &str = "usage: fili-firewall-engine VERB
   mode [light|medium|strict]                    show or change the mode
   refusals [--days N] [--json]                  refused connections, per program
   status [--json]                               whether the engine is in the kernel
+  on | off                                      put Douane in the kernel, or take it out until turned on again
   declared check FILE...                        check declarations of applications (shell/firewall/*.toml)
   watch                                         notify refusals, follow package updates (started at login)
 root:
@@ -57,6 +58,11 @@ fn root_verb(verb: &str, args: &[String]) -> Result<(), String> {
     match verb {
         "load" => {
             let cgroup = match args {
+                // Turned off (`off`): the service leaves the kernel alone until `on`
+                [] if Path::new(&off_mark_path()).exists() => {
+                    println!("{}", tr("Douane is turned off: nothing is filtered", &[]));
+                    return Ok(());
+                }
                 [] => engine::ROOT_CGROUP.to_string(),
                 [flag, path] if flag == "--cgroup" => path.clone(),
                 _ => return Err(USAGE.into()),
@@ -333,14 +339,43 @@ fn refusals_verb(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+// On and off, the switch of the status bar: `off` takes the engine out of the kernel and leaves a mark, so that the service
+// does not load it again at the next start; `on` removes the mark and loads it. The user's call goes through pkexec: on
+// needs no password (it only refuses more), off asks an administrator (it lets everything through).
+fn switch_verb(verb: &str, args: &[String]) -> Result<(), String> {
+    if !args.is_empty() {
+        return Err(USAGE.into());
+    }
+    if fili_firewall::sys::euid() != 0 {
+        return run_root(&[verb], None);
+    }
+    let mark = off_mark_path();
+    if verb == "off" {
+        write_atomic(Path::new(&mark), "", 0o644).map_err(|e| format!("{mark}: {e}"))?;
+        engine::unload().map_err(|e| e.to_string())?;
+        println!("{}", tr("Douane is turned off: nothing is filtered", &[]));
+        return Ok(());
+    }
+    if let Err(e) = std::fs::remove_file(&mark)
+        && e.kind() != io::ErrorKind::NotFound
+    {
+        return Err(format!("{mark}: {e}"));
+    }
+    if !engine::loaded() {
+        root_verb("load", &[])?;
+    }
+    Ok(())
+}
+
 fn status_verb(args: &[String]) -> Result<(), String> {
     let loaded = engine::loaded();
+    let off = !loaded && Path::new(&off_mark_path()).exists();
     let r = read_rules(Path::new(&root_rules_path()))?;
     let missing: Vec<&String> = r.apps.keys().filter(|p| !Path::new(p.as_str()).exists()).collect();
     if matches!(args, [f] if f == "--json") {
         let m: Vec<String> = missing.iter().map(|p| json_string(p)).collect();
         println!(
-            "{{\"loaded\":{loaded},\"mode\":{},\"rules\":{},\"missing\":[{}]}}",
+            "{{\"loaded\":{loaded},\"off\":{off},\"mode\":{},\"rules\":{},\"missing\":[{}]}}",
             json_string(r.mode.name()),
             r.apps.len(),
             m.join(",")
@@ -348,7 +383,13 @@ fn status_verb(args: &[String]) -> Result<(), String> {
     } else {
         println!(
             "{}",
-            if loaded { tr("Douane is in the kernel", &[]) } else { tr("Douane is not in the kernel: nothing is filtered", &[]) }
+            if loaded {
+                tr("Douane is in the kernel", &[])
+            } else if off {
+                tr("Douane is turned off: nothing is filtered", &[])
+            } else {
+                tr("Douane is not in the kernel: nothing is filtered", &[])
+            }
         );
         println!("{}", tr("mode: {}", &[r.mode.name()]));
         println!("{}", tr("rules: {}", &[&r.apps.len().to_string()]));
@@ -371,6 +412,7 @@ fn main() -> ExitCode {
         "mode" => mode_verb(rest),
         "refusals" => refusals_verb(rest),
         "status" => status_verb(rest),
+        "on" | "off" => switch_verb(verb, rest),
         "declared" => match rest {
             [v, files @ ..] if v == "check" && !files.is_empty() => {
                 let mut bad = Vec::new();

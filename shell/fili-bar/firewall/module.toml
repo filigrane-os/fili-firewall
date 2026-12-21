@@ -1,0 +1,8 @@
+# fili-bar module manifest (see docs/bar.md)
+title = "Douane"
+description = "The outgoing firewall: on or off, and what it refused today (fili-firewall)"
+side = "right"
+order = 95
+group = "connectivity"
+# In the drawer while it filters and nothing new was refused, in the bar while it is off or has refused something new
+tray = "idle"

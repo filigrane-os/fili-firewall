@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0 - 2026-12-21
+
+- A module of the fili-bar, shipped with the app (`shell/fili-bar/firewall`): a shield, a number for the programs refused
+  since its panel was last opened, OFF when Douane is not in the kernel. Its panel turns Douane on or off, lists the
+  programs refused today and opens the window.
+- `fili-firewall-engine on|off`: off takes the engine out of the kernel and keeps it out at boot (asks an administrator),
+  on puts it back (no password). `status --json` says `off` when it was turned off.
+
 ## 0.1.0
 
 - The engine: four eBPF programs on the root cgroup (TCP and UDP, IPv4 and IPv6) refuse a connection when the program

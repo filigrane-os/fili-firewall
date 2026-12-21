@@ -6,7 +6,8 @@
 #   make dev run        quick build without link-time optimisation, then the window with the QML read from the sources
 #   sudo make bench     the engine in the real kernel, on a test cgroup only (core/tests/bench.sh)
 #   sudo make install   install under /usr/local (PREFIX=/usr for a system package)
-#   make install-data   everything but the programs (launcher, icon, polkit, licences, what the shell reads)
+#   make install-data   everything but the programs (launcher, icon, polkit, licences, what the shell reads: menu, ctl,
+#                       brief of Lia, module of the fili-bar)
 PREFIX ?= /usr/local
 DESTDIR ?=
 BINDIR ?= $(PREFIX)/bin
@@ -64,6 +65,8 @@ uninstall:
 	rm -f $(DESTDIR)$(BINDIR)/fili-firewall-engine $(DESTDIR)$(BINDIR)/fili-firewall-window $(DESTDIR)$(BINDIR)/douane
 	rm -f $(DESTDIR)$(DATADIR)/polkit-1/actions/org.filigrane.douane.policy
 	rm -f $(DESTDIR)$(DATADIR)/applications/fili-firewall.desktop $(DESTDIR)$(DATADIR)/icons/hicolor/scalable/apps/fili-firewall.svg
+	for f in module.toml FirewallModule.qml FirewallPanel.qml i18n/fr.json; do rm -f $(DESTDIR)$(DATADIR)/filigrane/shell/fili-bar/firewall/$$f; done
+	-rmdir $(DESTDIR)$(DATADIR)/filigrane/shell/fili-bar/firewall/i18n $(DESTDIR)$(DATADIR)/filigrane/shell/fili-bar/firewall $(DESTDIR)$(DATADIR)/filigrane/shell/fili-bar
 	rm -f $(DESTDIR)$(DATADIR)/filigrane/shell/ctl/fili-firewall.json $(DESTDIR)$(DATADIR)/filigrane/shell/appmenu/fili-firewall.json $(DESTDIR)$(DATADIR)/filigrane/shell/lia/fili-firewall.md
 	for f in LICENSE licenses/*; do rm -f $(DESTDIR)$(DATADIR)/licenses/fili-firewall/$$(basename $$f); done
 	-rmdir $(DESTDIR)$(DATADIR)/licenses/fili-firewall

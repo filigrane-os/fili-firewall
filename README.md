@@ -32,12 +32,19 @@ fili-firewall-engine rule add /usr/bin/curl sites --site api.example.org --site 
 fili-firewall-engine rule list
 fili-firewall-engine refusals
 fili-firewall-engine status
+fili-firewall-engine off        # take Douane out of the kernel until "on" (asks an administrator), boot included
+fili-firewall-engine on
 ```
 
 The window (`fili-firewall-window`, `douane`, Douane in the launcher) shows the same: Programs (the rules: where each
 program may go, its note, its refusals of the last 14 days), Refused (the programs refused in the last 30 days, to give
 them a rule or change it), and Incoming > Ports (the services and ports of the firewall of Filigrane). New rule: Ctrl+N or
 `+`, from an application of the launcher, a program running now or a typed path. The menu lives in the fili-bar.
+
+The fili-bar module (`shell/fili-bar/firewall`, on by default, in the drawer while nothing is new) shows a shield: alone
+while Douane filters, with a number when programs were refused since its panel was last opened, with OFF when Douane is
+not in the kernel (in the warning colour when it was not turned off on purpose). Its panel turns Douane on or off, lists
+the programs refused today and opens the window. It reads the state files and the engine's stamp, never polls.
 
 The rules of the user live in `~/.config/filigrane/fili-firewall.toml`, the copy the kernel enforces in
 `/etc/filigrane/fili-firewall.toml` (written by root only). `fili-firewall-engine watch`, started at login, notifies refusals

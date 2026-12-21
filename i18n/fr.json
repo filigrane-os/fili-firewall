@@ -21,6 +21,7 @@
   "no refusal": "aucun refus",
   "Douane is in the kernel": "Douane est dans le noyau",
   "Douane is not in the kernel: nothing is filtered": "Douane n’est pas dans le noyau : rien n’est filtré",
+  "Douane is turned off: nothing is filtered": "Douane est désactivé : rien n’est filtré",
   "rules: {}": "règles : {}",
   "All": "Tout",
   "Also known as": "Aussi connu sous le nom de",
