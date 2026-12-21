@@ -26,6 +26,7 @@ fn main() {
                 "qml/AddSheet.qml",
                 "qml/PortSheet.qml",
                 "qml/ModesSheet.qml",
+                "qml/AskWindow.qml",
             ])
             .depend("Fili.UI")
             .depend("QtQuick")
