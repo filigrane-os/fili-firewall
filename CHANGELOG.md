@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.1 - 2026-12-21
 
 - No password for the rules: in the active session, adding, changing and removing a rule, a mode, "Allow once" and the
   answers of the strict question no longer ask for the administrator password (polkit `allow_active` yes). Turning
