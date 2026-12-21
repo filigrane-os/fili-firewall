@@ -16,7 +16,10 @@ the runit service `fili-firewall`; nothing of Douane stays running as root.
   allowed while it still runs.
 - Modes: `light` (default, a program without a rule goes out); `medium` (its first connection is announced, and a
   program the user owns, or one run by an agent's session (Lia's `fili-ai-session` and `fili-ai-daemon`), is refused and asked); `strict` (a program without a rule is refused, then asked: Allow once,
-  Always allow, Local network only, Never). "Allow once" is not a rule: it lasts while the program runs.
+  Deny once, Always allow, Local network only, Never). "Allow once" / "Deny once" are not rules: they last while the
+  program runs (Deny once: still refused, not asked again), nothing is kept, and Douane asks again at its next launch. Closing the question (its cross, Escape)
+  decides nothing: the connection stays refused and the question comes back if the program still tries, 5 minutes after the first close,
+  15 minutes after the second, then every hour (until it quits or gets an answer).
 - An application may declare its program's default (`/usr/share/filigrane/shell/firewall/<program>.toml`, from its
   package: root's files for root's programs under `/usr` only), shown with its reason; the user's own rule replaces it.
   A declared "none" or "local network" is the program's own, not inherited by what it starts (the browser it opens).

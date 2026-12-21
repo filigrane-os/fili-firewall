@@ -4,8 +4,9 @@
 // looks broken otherwise, and its own error ("could not connect") does not say who refused it. A process with a terminal
 // gets one line there, under the command that failed; the others a notification, one per program and address per hour
 // (per day in light mode), one a minute at most per program. The mode decides for the programs without a rule: in medium their first connection is
-// announced once (Refuse, Local network only), in strict they are refused and asked (Allow, Local network only, Never); the
-// answer becomes a rule of origin "asked" (`fili-firewall-engine rule answer`), and allowing asks for the password. It also watches the folders of the programs that have a rule: a package update puts a
+// announced once (Refuse, Local network only), in strict they are refused and asked (Allow once, Deny once, Always allow,
+// Local network only, Never); "Deny once" keeps the program refused and unasked while it runs, nothing written; any other
+// answer but "Allow once" becomes a rule of origin "asked" (`fili-firewall-engine rule answer`), and allowing asks for the password. It also watches the folders of the programs that have a rule: a package update puts a
 // new file (a new inode) in place, and the kernel would no longer recognise the program; the watcher then asks root to read
 // the rules again (`refresh`, allowed without a password, it changes nothing but the map).
 // Kernel ABI: eBPF instructions, BTF records and bpf attributes have fixed-width fields; descriptors, offsets and
@@ -20,6 +21,7 @@ use std::{
     os::unix::io::{AsRawFd, RawFd},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -205,8 +207,73 @@ fn program_to_ask(e: &progs::Event) -> Option<String> {
     None
 }
 
-// A notification with buttons, waited for in a thread: the button chosen (all, lan or none) becomes the rule of `path`
-fn ask(title: &str, body: &str, buttons: &[(&str, String)], path: &str) {
+// What the answers of the strict question leave for a while, nothing written: the programs refused once ("Deny once"), not
+// asked again while they run (forgotten when they quit), and the questions closed without an answer (the cross, Escape),
+// asked again when the program still tries, later at each close (CLOSED_WAIT); both forgotten when the program quits, the
+// closes also when an answer is chosen
+#[derive(Default)]
+struct Pending {
+    denied: BTreeSet<String>,
+    closed: HashMap<String, Closed>,
+}
+type Answers = Arc<Mutex<Pending>>;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Closed {
+    since: Option<Instant>, // None while the question asked again is open
+    times: usize,
+}
+
+// The wait after the first close, the second, then every next one
+const CLOSED_WAIT: [Duration; 3] = [Duration::from_mins(5), Duration::from_mins(15), Duration::from_hours(1)];
+
+fn closed_wait(times: usize) -> Duration {
+    CLOSED_WAIT[times.clamp(1, CLOSED_WAIT.len()) - 1]
+}
+
+// A question closed without an answer (the cross, Escape, the bubble dismissed): one more close
+fn note_closed(p: &mut Pending, path: &str, now: Instant) {
+    let c = p.closed.entry(path.to_string()).or_insert(Closed { since: None, times: 0 });
+    c.times += 1;
+    c.since = Some(now);
+}
+
+// For a refused program without a rule: None when its question may be asked now, Some(false) to stay silent; Some(true)
+// when a question closed without an answer is due again (the usual limits then do not hold)
+fn question_state(p: &mut Pending, path: &str, now: Instant) -> Option<bool> {
+    if p.denied.contains(path) {
+        return Some(false);
+    }
+    let c = p.closed.get_mut(path)?;
+    match c.since {
+        Some(t) if now.duration_since(t) >= closed_wait(c.times) => {
+            c.since = None;
+            Some(true)
+        }
+        _ => Some(false),
+    }
+}
+
+// The answers of the strict question, "Allow once" and "Deny once" first: neither is a rule
+fn strict_buttons() -> Vec<(&'static str, String)> {
+    vec![
+        ("once", tr("Allow once", &[])),
+        ("deny", tr("Deny once", &[])),
+        ("all", tr("Always allow", &[])),
+        ("lan", tr("Local network only", &[])),
+        ("none", tr("Never", &[])),
+    ]
+}
+
+// Keeps the programs refused once that still run
+fn forget_gone(denied: &mut BTreeSet<String>, runs: impl Fn(&str) -> bool) {
+    denied.retain(|p| runs(p));
+}
+
+// A notification with buttons, waited for in a thread: the button chosen (all, lan or none) becomes the rule of `path`;
+// "once" allows it while it runs, "deny" keeps it refused and unasked while it runs. A strict question closed without an
+// answer (`question`) is asked again after CLOSED_WAIT
+fn ask(title: &str, body: &str, buttons: &[(&str, String)], path: &str, answers: &Answers, question: bool) {
     let Ok(exe) = env::current_exe() else { return };
     let mut args: Vec<String> = ["-a", "Douane", "-i", "fili-firewall", "-u", "critical"].map(String::from).to_vec();
     for (key, label) in buttons {
@@ -216,11 +283,23 @@ fn ask(title: &str, body: &str, buttons: &[(&str, String)], path: &str) {
     args.push(title.into());
     args.push(body.into());
     let path = path.to_string();
+    let answers = Arc::clone(answers);
     std::thread::spawn(move || {
         let Ok(out) = Command::new("notify-send").args(&args).stdin(Stdio::null()).stderr(Stdio::null()).output() else {
             return;
         };
         let choice = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let answered = matches!(choice.as_str(), "once" | "deny" | "all" | "lan" | "none");
+        if let Ok(mut a) = answers.lock() {
+            if answered {
+                a.closed.remove(&path);
+            } else if question {
+                note_closed(&mut a, &path, Instant::now());
+            }
+            if choice == "deny" {
+                a.denied.insert(path.clone());
+            }
+        }
         if choice == "once" {
             let _ = Command::new(exe).args(["rule", "once", &path]).stdin(Stdio::null()).status();
         } else if matches!(choice.as_str(), "all" | "lan" | "none") {
@@ -252,6 +331,7 @@ struct Notifier {
     launchers: Vec<apps::Launcher>,
     // Programs whose first connection was announced (medium), kept across boots: announced.txt, one path per line
     announced: BTreeSet<String>,
+    answers: Answers,
 }
 
 fn announced_path() -> PathBuf {
@@ -288,6 +368,8 @@ impl Notifier {
             ),
             &[("none", tr("Refuse", &[])), ("lan", tr("Local network only", &[]))],
             &path,
+            &self.answers,
+            false,
         );
     }
 
@@ -297,38 +379,49 @@ impl Notifier {
         let data =
             format!("{{\"program\":{},\"pid\":{},\"family\":{},\"port\":{}}}", json_string(&path), e.pid, e.family, e.port());
         spawn("fili-event", &["emit", "firewall.refused", &data]);
+        // Strict, no rule: the program to ask; refused once and still running, or its question closed a moment ago: silent
+        let asked = if e.unruled == progs::UNRULED { program_to_ask(e) } else { None };
+        let mut due = false;
+        if let Some(asked) = &asked
+            && let Ok(mut a) = self.answers.lock()
+        {
+            match question_state(&mut a, asked, Instant::now()) {
+                Some(false) => return,
+                Some(true) => due = true,
+                None => {}
+            }
+        }
         // From a terminal: said there, under the command that failed, and not in a notification
         if e.unruled != progs::UNRULED && self.tell_terminal(e, &path) {
             return;
         }
         let every = if mode() == rules::Mode::Light { Duration::from_hours(24) } else { Duration::from_secs(3600) };
         let to = (path.clone(), e.address());
-        if self.last_to.get(&to).is_some_and(|t| t.elapsed() < every)
-            || self.last.get(&path).is_some_and(|t| t.elapsed() < Duration::from_secs(60))
+        if !due
+            && (self.last_to.get(&to).is_some_and(|t| t.elapsed() < every)
+                || self.last.get(&path).is_some_and(|t| t.elapsed() < Duration::from_secs(60)))
         {
             return;
         }
         // A question is asked once per program
-        if e.unruled == progs::UNRULED && self.last.get(&path).is_some_and(|t| t.elapsed() < every) {
+        if !due && e.unruled == progs::UNRULED && self.last.get(&path).is_some_and(|t| t.elapsed() < every) {
             return;
         }
         self.last.insert(path.clone(), Instant::now());
         self.last_to.insert(to, Instant::now());
         // Strict: no rule yet, so a question; the answer is the rule
-        if e.unruled == progs::UNRULED
-            && let Some(asked) = program_to_ask(e)
-        {
+        if let Some(asked) = asked {
             let name = apps::name_of(&asked, &self.launchers);
             ask(
                 &tr("{} wants the network", &[&name]),
-                &tr("No rule yet, so its connection was refused. Your answer becomes its rule.", &[]),
-                &[
-                    ("once", tr("Allow once", &[])),
-                    ("all", tr("Always allow", &[])),
-                    ("lan", tr("Local network only", &[])),
-                    ("none", tr("Never", &[])),
-                ],
+                &tr(
+                    "No rule yet, so its connection was refused. Your answer becomes its rule, but for Allow once and Deny once: they last until it quits, nothing is kept, and Douane asks again next time.",
+                    &[],
+                ),
+                &strict_buttons(),
                 &asked,
+                &self.answers,
+                true,
             );
             return;
         }
@@ -488,8 +581,14 @@ pub fn run() -> io::Result<()> {
     }
     let mut watched = watch_folders(ino, &root_rules());
     let announced = fs::read_to_string(announced_path()).unwrap_or_default().lines().map(String::from).collect();
-    let mut notifier =
-        Notifier { last: HashMap::new(), last_to: HashMap::new(), told: HashMap::new(), launchers: apps::launchers(), announced };
+    let mut notifier = Notifier {
+        last: HashMap::new(),
+        last_to: HashMap::new(),
+        told: HashMap::new(),
+        launchers: apps::launchers(),
+        announced,
+        answers: Answers::default(),
+    };
     let counts_path = state_dir().join("refusals.tsv");
     let mut pending: Option<Instant> = None;
     let mut events = [libc::epoll_event { events: 0, u64: 0 }; 4];
@@ -511,6 +610,12 @@ pub fn run() -> io::Result<()> {
                 refresh_by_root();
             }
             once_dropped = gone;
+            // Refused once: forgotten when the program quits, so its next launch is asked again
+            if let Ok(mut a) = notifier.answers.lock() {
+                let runs = |p: &str| ident::of(Path::new(p)).is_ok_and(|id| engine::running(&id));
+                forget_gone(&mut a.denied, runs);
+                a.closed.retain(|p, _| runs(p));
+            }
             let now = pin_inode();
             if now.is_some()
                 && now != ring_pin
@@ -580,6 +685,42 @@ pub fn run() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // "Deny once" comes right after "Allow once", before the answers that become rules
+    #[test]
+    fn deny_once_follows_allow_once() {
+        let keys: Vec<&str> = strict_buttons().iter().map(|(k, _)| *k).collect();
+        assert_eq!(keys, ["once", "deny", "all", "lan", "none"]);
+    }
+
+    // A program refused once is kept while it runs, forgotten when it quits
+    #[test]
+    fn denied_once_forgotten_when_gone() {
+        let mut d: BTreeSet<String> = ["/usr/bin/a", "/usr/bin/b"].map(String::from).into();
+        forget_gone(&mut d, |p| p == "/usr/bin/a");
+        assert_eq!(d.into_iter().collect::<Vec<_>>(), ["/usr/bin/a"]);
+    }
+
+    // Refused once: silent. Closed without an answer: silent, then asked again past the usual limits after 5 min, 15 min,
+    // then every hour; silent while that question is open
+    #[test]
+    fn closed_question_comes_back_later_each_time() {
+        let t0 = Instant::now();
+        let mut p = Pending::default();
+        assert_eq!(question_state(&mut p, "/usr/bin/a", t0), None);
+        p.denied.insert("/usr/bin/a".into());
+        assert_eq!(question_state(&mut p, "/usr/bin/a", t0), Some(false));
+        let b = "/usr/bin/b";
+        let mut t = t0;
+        for wait in [5, 15, 60, 60] {
+            note_closed(&mut p, b, t);
+            let due = t + Duration::from_mins(wait);
+            assert_eq!(question_state(&mut p, b, t + Duration::from_secs(wait * 60 - 1)), Some(false));
+            assert_eq!(question_state(&mut p, b, due), Some(true));
+            assert_eq!(question_state(&mut p, b, due + Duration::from_mins(90)), Some(false), "asked, still open");
+            t = due + Duration::from_secs(30);
+        }
+    }
 
     // A program whose /proc entry cannot be read (ended, or holding capabilities) is found in PATH by its name, only
     // when it is the very file of the event

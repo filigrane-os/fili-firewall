@@ -7,6 +7,11 @@
   programs refused today and opens the window.
 - `fili-firewall-engine on|off`: off takes the engine out of the kernel and keeps it out at boot (asks an administrator),
   on puts it back (no password). `status --json` says `off` when it was turned off.
+- The strict question has "Deny once", right after "Allow once": the program stays refused and is not asked again while
+  it runs; no rule, no password, asked again at its next launch. Its refusals are counted like the others.
+- A strict question closed without an answer decides nothing: the connection stays refused, and the question comes back
+  if the program still tries, 5 minutes after the first close, 15 after the second, then every hour; reset when it quits
+  or an answer is chosen.
 
 ## 0.1.0
 
