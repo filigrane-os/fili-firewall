@@ -16,7 +16,10 @@ the runit service `fili-firewall`; nothing of Douane stays running as root.
   allowed while it still runs.
 - Modes: `light` (default, a program without a rule goes out); `medium` (its first connection is announced, and a
   program the user owns, or one run by an agent's session (Lia's `fili-ai-session` and `fili-ai-daemon`), is refused and asked); `strict` (a program without a rule is refused, then asked: Allow once,
-  Always allow, Local network only, Never). "Allow once" is not a rule: it lasts while the program runs.
+  Deny once, Always allow, Local network only, Never). "Allow once" / "Deny once" are not rules: they last while the
+  program runs (Deny once: still refused, not asked again), nothing is kept, and Douane asks again at its next launch. Closing the question (its cross, Escape)
+  decides nothing: the connection stays refused and the question comes back if the program still tries, 5 minutes after the first close,
+  15 minutes after the second, then every hour (until it quits or gets an answer).
 - An application may declare its program's default (`/usr/share/filigrane/shell/firewall/<program>.toml`, from its
   package: root's files for root's programs under `/usr` only), shown with its reason; the user's own rule replaces it.
   A declared "none" or "local network" is the program's own, not inherited by what it starts (the browser it opens).
@@ -32,12 +35,19 @@ fili-firewall-engine rule add /usr/bin/curl sites --site api.example.org --site 
 fili-firewall-engine rule list
 fili-firewall-engine refusals
 fili-firewall-engine status
+fili-firewall-engine off        # take Douane out of the kernel until "on" (asks an administrator), boot included
+fili-firewall-engine on
 ```
 
 The window (`fili-firewall-window`, `douane`, Douane in the launcher) shows the same: Programs (the rules: where each
 program may go, its note, its refusals of the last 14 days), Refused (the programs refused in the last 30 days, to give
 them a rule or change it), and Incoming > Ports (the services and ports of the firewall of Filigrane). New rule: Ctrl+N or
 `+`, from an application of the launcher, a program running now or a typed path. The menu lives in the fili-bar.
+
+The fili-bar module (`shell/fili-bar/firewall`, on by default, in the drawer while nothing is new) shows a shield: alone
+while Douane filters, with a number when programs were refused since its panel was last opened, with OFF when Douane is
+not in the kernel (in the warning colour when it was not turned off on purpose). Its panel turns Douane on or off, lists
+the programs refused today and opens the window. It reads the state files and the engine's stamp, never polls.
 
 The rules of the user live in `~/.config/filigrane/fili-firewall.toml`, the copy the kernel enforces in
 `/etc/filigrane/fili-firewall.toml` (written by root only). `fili-firewall-engine watch`, started at login, notifies refusals

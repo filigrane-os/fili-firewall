@@ -3,7 +3,8 @@
  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
 <!-- Douane (fili-firewall): the rules for outgoing connections. pkexec picks the action by the first argument.
      Refusing more (`tighten`) and reading the rules again (`refresh`) need no password: they can only take away.
-     Allowing more (`apply`, `once`) asks an administrator, remembered for a few minutes. -->
+     Allowing more (`apply`, `once`) asks an administrator, remembered for a few minutes. Turning Douane on (`on`) only
+     refuses more; turning it off (`off`) lets everything through and asks an administrator. -->
 <policyconfig>
   <vendor>Filigrane</vendor>
   <vendor_url>https://github.com/filigrane-os</vendor_url>
@@ -58,5 +59,31 @@
     </defaults>
     <annotate key="org.freedesktop.policykit.exec.path">@BINDIR@/fili-firewall-engine</annotate>
     <annotate key="org.freedesktop.policykit.exec.argv1">once</annotate>
+  </action>
+  <action id="org.filigrane.douane.on">
+    <description>Turn on the filter of outgoing connections</description>
+    <description xml:lang="fr">Activer le filtre des connexions sortantes</description>
+    <message>Douane filters again</message>
+    <message xml:lang="fr">Douane filtre de nouveau</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">@BINDIR@/fili-firewall-engine</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">on</annotate>
+  </action>
+  <action id="org.filigrane.douane.off">
+    <description>Turn off the filter of outgoing connections</description>
+    <description xml:lang="fr">Désactiver le filtre des connexions sortantes</description>
+    <message>Authentication is required to let every program reach the network</message>
+    <message xml:lang="fr">Une authentification est nécessaire pour ouvrir le réseau à tous les programmes</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">@BINDIR@/fili-firewall-engine</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">off</annotate>
   </action>
 </policyconfig>

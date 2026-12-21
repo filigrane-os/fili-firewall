@@ -12,6 +12,11 @@ pub fn root_rules_path() -> String {
     env::var("FILI_FIREWALL_ROOT_RULES").unwrap_or_else(|_| "/etc/filigrane/fili-firewall.toml".into())
 }
 
+/// The mark of `fili-firewall-engine off`: while it exists, the service does not load the engine (kept across restarts)
+pub fn off_mark_path() -> String {
+    env::var("FILI_FIREWALL_OFF_MARK").unwrap_or_else(|_| "/var/lib/fili-firewall/off".into())
+}
+
 /// A rules file, with what the applications declare beside it (`rules::Rules::declared`)
 pub fn read_rules(path: &Path) -> Result<rules::Rules, String> {
     let mut r = match fs::read_to_string(path) {
