@@ -5,14 +5,15 @@
 // gets one line there, under the command that failed; the others a notification, one per program and address per hour
 // (per day in light mode), one a minute at most per program. The mode decides for the programs without a rule: in medium their first connection is
 // announced once (Refuse, Local network only), in strict they are refused and asked (Allow once, Deny once, Always allow,
-// Local network only, Never); "Deny once" keeps the program refused and unasked while it runs, nothing written; any other
+// Local network only, Never, and "Ask Lia's opinion…" where the assistant is installed: it decides nothing, hands Lia
+// what Douane knows (opinion.rs) and asks the same question again at once); "Deny once" keeps the program refused and unasked while it runs, nothing written; any other
 // answer but "Allow once" becomes a rule of origin "asked" (`fili-firewall-engine rule answer`); no answer asks for a password unless the setting `password ask` is on. It also watches the folders of the programs that have a rule: a package update puts a
 // new file (a new inode) in place, and the kernel would no longer recognise the program; the watcher then asks root to read
 // the rules again (`refresh`, allowed without a password, it changes nothing but the map).
 // Kernel ABI: eBPF instructions, BTF records and bpf attributes have fixed-width fields; descriptors, offsets and
 // immediates are stored as the kernel defines them, sign and width reinterpreted on purpose
 #![allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss)]
-use crate::{apps, bpf, engine, i18n::tr, ident, progs, rules};
+use crate::{apps, bpf, engine, i18n::tr, ident, opinion, progs, rules};
 use std::fmt::Write as _;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -210,11 +211,25 @@ fn program_to_ask(e: &progs::Event) -> Option<String> {
 // What the answers of the strict question leave for a while, nothing written: the programs refused once ("Deny once"), not
 // asked again while they run (forgotten when they quit), and the questions closed without an answer (the cross, Escape),
 // asked again when the program still tries, later at each close (CLOSED_WAIT); both forgotten when the program quits, the
-// closes also when an answer is chosen
+// closes also when an answer is chosen. For "Ask Lia's opinion…", the addresses each program without a rule tried (in
+// memory only, forgotten with the rest: Douane never writes an address down) and its last process
 #[derive(Default)]
 struct Pending {
     denied: BTreeSet<String>,
     closed: HashMap<String, Closed>,
+    tried: HashMap<String, (u32, Vec<opinion::Tried>)>,
+}
+
+// The programs whose attempts are kept, at most (the oldest question is not dropped for a new one: a new one waits)
+const MAX_TRIED_PROGRAMS: usize = 64;
+
+fn note_attempt(p: &mut Pending, path: &str, pid: u32, addr: Option<IpAddr>, port: u16) {
+    if !p.tried.contains_key(path) && p.tried.len() >= MAX_TRIED_PROGRAMS {
+        return;
+    }
+    let entry = p.tried.entry(path.to_string()).or_insert((pid, Vec::new()));
+    entry.0 = pid;
+    opinion::note_tried(&mut entry.1, addr, port);
 }
 type Answers = Arc<Mutex<Pending>>;
 
@@ -254,15 +269,30 @@ fn question_state(p: &mut Pending, path: &str, now: Instant) -> Option<bool> {
     }
 }
 
-// The answers of the strict question, "Allow once" and "Deny once" first: neither is a rule
-fn strict_buttons() -> Vec<(&'static str, String)> {
-    vec![
+// The answers of the strict question, "Allow once" and "Deny once" first: neither is a rule. "Ask Lia's opinion…" last,
+// where the assistant is installed: not an answer, the question comes back at once
+fn strict_buttons(lia: bool) -> Vec<(&'static str, String)> {
+    let mut b = vec![
         ("once", tr("Allow once", &[])),
         ("deny", tr("Deny once", &[])),
         ("all", tr("Always allow", &[])),
         ("lan", tr("Local network only", &[])),
         ("none", tr("Never", &[])),
-    ]
+    ];
+    if lia {
+        b.push((LIA, tr("Ask Lia's Opinion…", &[])));
+    }
+    b
+}
+
+// The key of "Ask Lia's opinion…"; "default" is the click on the bubble, which asks her too where she is offered
+const LIA: &str = "lia";
+
+// What the question does once Lia was asked: the same question, without asking her again, and a word that the choice is
+// still to make
+fn after_lia(buttons: &[(&str, String)], body: &str) -> (Vec<(String, String)>, String) {
+    let kept = buttons.iter().filter(|(k, _)| *k != LIA && *k != "default").map(|(k, l)| ((*k).to_string(), l.clone())).collect();
+    (kept, format!("{body} {}", tr("Lia gives her opinion in her window; the choice stays yours, here.", &[])))
 }
 
 // Keeps the programs refused once that still run
@@ -270,11 +300,7 @@ fn forget_gone(denied: &mut BTreeSet<String>, runs: impl Fn(&str) -> bool) {
     denied.retain(|p| runs(p));
 }
 
-// A notification with buttons, waited for in a thread: the button chosen (all, lan or none) becomes the rule of `path`;
-// "once" allows it while it runs, "deny" keeps it refused and unasked while it runs. A strict question closed without an
-// answer (`question`) is asked again after CLOSED_WAIT
-fn ask(title: &str, body: &str, buttons: &[(&str, String)], path: &str, answers: &Answers, question: bool) {
-    let Ok(exe) = env::current_exe() else { return };
+fn notify_args(title: &str, body: &str, buttons: &[(String, String)]) -> Vec<String> {
     let mut args: Vec<String> = ["-a", "Douane", "-i", "fili-firewall", "-u", "critical"].map(String::from).to_vec();
     for (key, label) in buttons {
         args.push("-A".into());
@@ -282,17 +308,50 @@ fn ask(title: &str, body: &str, buttons: &[(&str, String)], path: &str, answers:
     }
     args.push(title.into());
     args.push(body.into());
-    let path = path.to_string();
+    args
+}
+
+// A notification with buttons, waited for in a thread: the button chosen (all, lan or none) becomes the rule of `path`;
+// "once" allows it while it runs, "deny" keeps it refused and unasked while it runs. A strict question closed without an
+// answer (`question`) is asked again after CLOSED_WAIT. "lia" (or the click on the bubble, when she is offered) hands Lia
+// the brief of the program (`name`), then asks the same question again: the program stays refused meanwhile
+fn ask(title: &str, body: &str, buttons: &[(&str, String)], path: &str, name: &str, answers: &Answers, question: bool) {
+    let Ok(exe) = env::current_exe() else { return };
+    let lia = buttons.iter().any(|(k, _)| *k == LIA);
+    let mut shown: Vec<(String, String)> = buttons.iter().map(|(k, l)| ((*k).to_string(), l.clone())).collect();
+    if lia {
+        shown.push(("default".into(), tr("Ask Lia's Opinion…", &[])));
+    }
+    // The buttons of a bubble are few (four in the fili-shell): the click on it is said, and asks Lia too
+    let first = if lia { format!("{body} {}", tr("Click the bubble to ask Lia's opinion.", &[])) } else { body.to_string() };
+    let mut args = notify_args(title, &first, &shown);
+    let (kept, body_after) = after_lia(buttons, body);
+    let again = notify_args(title, &body_after, &kept);
+    let (path, name) = (path.to_string(), name.to_string());
     let answers = Arc::clone(answers);
     std::thread::spawn(move || {
-        let Ok(out) = Command::new("notify-send").args(&args).stdin(Stdio::null()).stderr(Stdio::null()).output() else {
-            return;
+        let choice = loop {
+            let Ok(out) = Command::new("notify-send").args(&args).stdin(Stdio::null()).stderr(Stdio::null()).output() else {
+                return;
+            };
+            let choice = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !(lia && matches!(choice.as_str(), LIA | "default")) || args == again {
+                break choice;
+            }
+            // Read when asked, so that the attempts made since the question are in it
+            let (pid, tried) = answers
+                .lock()
+                .ok()
+                .and_then(|a| a.tried.get(&path).cloned())
+                .map_or((None, Vec::new()), |(pid, t)| (Some(pid), t));
+            opinion::ask(&opinion::brief(&opinion::gather(&path, &name, pid, Some(tried), true)), false);
+            args.clone_from(&again);
         };
-        let choice = String::from_utf8_lossy(&out.stdout).trim().to_string();
         let answered = matches!(choice.as_str(), "once" | "deny" | "all" | "lan" | "none");
         if let Ok(mut a) = answers.lock() {
             if answered {
                 a.closed.remove(&path);
+                a.tried.remove(&path);
             } else if question {
                 note_closed(&mut a, &path, Instant::now());
             }
@@ -368,6 +427,7 @@ impl Notifier {
             ),
             &[("none", tr("Refuse", &[])), ("lan", tr("Local network only", &[]))],
             &path,
+            &name,
             &self.answers,
             false,
         );
@@ -385,6 +445,7 @@ impl Notifier {
         if let Some(asked) = &asked
             && let Ok(mut a) = self.answers.lock()
         {
+            note_attempt(&mut a, asked, e.pid, e.address(), e.port());
             match question_state(&mut a, asked, Instant::now()) {
                 Some(false) => return,
                 Some(true) => due = true,
@@ -418,8 +479,9 @@ impl Notifier {
                     "No rule yet, so its connection was refused. Your answer becomes its rule, but for Allow once and Deny once: they last until it quits, nothing is kept, and Douane asks again next time.",
                     &[],
                 ),
-                &strict_buttons(),
+                &strict_buttons(opinion::available()),
                 &asked,
+                &name,
                 &self.answers,
                 true,
             );
@@ -615,6 +677,7 @@ pub fn run() -> io::Result<()> {
                 let runs = |p: &str| ident::of(Path::new(p)).is_ok_and(|id| engine::running(&id));
                 forget_gone(&mut a.denied, runs);
                 a.closed.retain(|p, _| runs(p));
+                a.tried.retain(|p, _| runs(p));
             }
             let now = pin_inode();
             if now.is_some()
@@ -689,8 +752,37 @@ mod tests {
     // "Deny once" comes right after "Allow once", before the answers that become rules
     #[test]
     fn deny_once_follows_allow_once() {
-        let keys: Vec<&str> = strict_buttons().iter().map(|(k, _)| *k).collect();
+        let keys: Vec<&str> = strict_buttons(false).iter().map(|(k, _)| *k).collect();
         assert_eq!(keys, ["once", "deny", "all", "lan", "none"]);
+    }
+
+    // "Ask Lia's opinion…" only where she is installed, last; once asked, the same question comes back without it (and
+    // without the click on the bubble), saying the choice is still to make
+    #[test]
+    fn asking_lia_keeps_the_question() {
+        let b = strict_buttons(true);
+        assert_eq!(b.last().map(|(k, l)| (*k, l.as_str())), Some((LIA, "Ask Lia's Opinion…")));
+        let mut with_click = b.clone();
+        with_click.push(("default", String::new()));
+        let (kept, body) = after_lia(&with_click, "No rule yet.");
+        let keys: Vec<&str> = kept.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, ["once", "deny", "all", "lan", "none"]);
+        assert!(body.starts_with("No rule yet. ") && body.contains("the choice stays yours"));
+    }
+
+    // The attempts of a pending question are counted per address, for a bounded number of programs, and dropped with it
+    #[test]
+    fn attempts_kept_for_the_brief() {
+        let mut p = Pending::default();
+        let a: Option<IpAddr> = Some("9.9.9.9".parse().unwrap());
+        note_attempt(&mut p, "/usr/bin/a", 10, a, 443);
+        note_attempt(&mut p, "/usr/bin/a", 11, a, 443);
+        assert_eq!(p.tried["/usr/bin/a"].0, 11);
+        assert_eq!(p.tried["/usr/bin/a"].1[0].times, 2);
+        for i in 0..MAX_TRIED_PROGRAMS + 5 {
+            note_attempt(&mut p, &format!("/usr/bin/p{i}"), 1, a, 53);
+        }
+        assert_eq!(p.tried.len(), MAX_TRIED_PROGRAMS);
     }
 
     // A program refused once is kept while it runs, forgotten when it quits

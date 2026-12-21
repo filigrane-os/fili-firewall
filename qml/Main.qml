@@ -124,6 +124,11 @@ ApplicationWindow {
                 + (win.askPassword ? " " + Fili.tr("Removing a refusal asks for the password.") : ""),
             Fili.tr("Delete"), "engine", ["rule", "rm", program]);
     }
+    // "Ask Lia's Opinion…": Lia gets what Douane knows of the program and says what to do; the choice stays here
+    function askOpinion(program) {
+        if (program !== "" && Fili.liaAvailable())
+            douane.askOpinion(program);
+    }
     function nameOf(program) {
         const r = rules.find(x => x.program === program) || refusals.find(x => x.program === program);
         return r ? r.name : program.split("/").pop();
@@ -248,6 +253,7 @@ ApplicationWindow {
         // `new-rule [PATH]`: the sheet of a new rule, for this program when given
         "new-rule": { on: () => !win.busy, run: arg => arg !== "" ? addSheet.openFor(arg) : win.newRule() },
         "edit-rule": { on: () => win.selectedRule !== null, run: () => details.focusVerdict() },
+        "ask-lia": { on: () => win.selectedProgram !== "" && Fili.liaAvailable() && !douane.isInterpreter(win.selectedProgram), run: () => win.askOpinion(win.selectedProgram) },
         "delete-rule": { on: () => !win.busy && win.selectedRule !== null && win.selectedRule.origin !== "package", run: () => win.removeRule(win.selectedProgram) },
         "open-port": { on: () => !win.busy && win.incoming !== null && win.incoming.available, run: () => { win.setPage("ports"); portSheet.openNew(); } },
         "modes": { on: () => true, run: () => modesSheet.open() },

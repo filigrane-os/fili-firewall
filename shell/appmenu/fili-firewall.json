@@ -67,6 +67,10 @@
      "exec": "fili-firewall ctl --pid %pid action edit-rule"
     },
     {
+     "label": "Ask Lia's Opinion…",
+     "exec": "fili-firewall ctl --pid %pid action ask-lia"
+    },
+    {
      "label": "Delete the Rule…",
      "exec": "fili-firewall ctl --pid %pid action delete-rule",
      "keys": "Delete"
