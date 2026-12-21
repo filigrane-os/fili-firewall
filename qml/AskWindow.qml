@@ -17,12 +17,12 @@ ApplicationWindow {
         try { return JSON.parse(a[i + 1]); } catch (e) { return { title: "Douane", text: "", rows: [], choices: [] }; }
     }
     width: 520
-    readonly property int wanted: Math.min(col.implicitHeight + 2 * FiliTheme.space5, 720)
-    height: wanted
+    // The height follows the content once it is laid out (the text wraps only after the width is known); the window then
+    // keeps that size
+    readonly property int wanted: Math.min(Math.ceil(col.implicitHeight) + 2 * FiliTheme.space5, 720)
+    height: 480
     minimumWidth: 520
     maximumWidth: 520
-    minimumHeight: wanted
-    maximumHeight: wanted
     visible: true
     color: FiliTheme.surface
     title: "Douane"
@@ -30,6 +30,15 @@ ApplicationWindow {
     function choose(key) {
         Fili.answer(key);
         Qt.quit();
+    }
+    Timer {
+        interval: 50
+        running: true
+        onTriggered: {
+            win.height = win.wanted;
+            win.minimumHeight = win.wanted;
+            win.maximumHeight = win.wanted;
+        }
     }
     Shortcut { sequence: "Escape"; onActivated: Qt.quit() }
 
