@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 - 2026-12-21
+## Unreleased
 
 - "Ask Lia's Opinion…" (Demander à Lia son opinion…), only where the assistant is installed: in the strict question (its
   last button, and the click on the bubble) and in the window (a button in the details of a program, Rule menu, `ctl
