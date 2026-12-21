@@ -148,6 +148,11 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "isInterpreter"]
         fn is_interpreter(self: &Douane, path: &QString) -> bool;
+        // "Ask Lia's opinion…" on a program: hands Lia what Douane knows of it (core opinion.rs), in a session scoped to
+        // Douane (`fili-ai here TEXT`); offered only where the assistant is installed (Fili.liaAvailable)
+        #[qinvokable]
+        #[cxx_name = "askOpinion"]
+        fn ask_opinion(self: &Douane, path: &QString);
         #[qinvokable]
         #[cxx_name = "publishContext"]
         fn publish_context(self: &Douane, state: &QString);
@@ -171,7 +176,7 @@ use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
 
 use crate::{context, i18n, theme, window};
-use fili_firewall::{apps, root, rules, watch};
+use fili_firewall::{apps, opinion, root, rules, watch};
 
 fn home() -> String {
     std::env::var("HOME").unwrap_or_default()
@@ -785,6 +790,18 @@ impl qobject::Douane {
 
     pub fn is_interpreter(&self, path: &QString) -> bool {
         rules::is_interpreter(&path.to_string())
+    }
+
+    pub fn ask_opinion(&self, path: &QString) {
+        let path = path.to_string();
+        if path.is_empty() || !opinion::available() {
+            return;
+        }
+        // xbps-query and the processes are read away from the interface
+        std::thread::spawn(move || {
+            let name = apps::name_of(&path, &apps::launchers());
+            opinion::ask(&opinion::brief(&opinion::gather(&path, &name, None, None, false)), true);
+        });
     }
 
     pub fn publish_context(&self, state: &QString) {

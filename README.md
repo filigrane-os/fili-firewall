@@ -23,6 +23,14 @@ the runit service `fili-firewall`; nothing of Douane stays running as root.
   program runs (Deny once: still refused, not asked again), nothing is kept, and Douane asks again at its next launch. Closing the question (its cross, Escape)
   decides nothing: the connection stays refused and the question comes back if the program still tries, 5 minutes after the first close,
   15 minutes after the second, then every hour (until it quits or gets an answer).
+- "Ask Lia's Opinion…", where the assistant is installed (`fili-ai-daemon` in `PATH`; hidden otherwise): in the strict
+  question (a button, and the click on the bubble, since the fili-shell shows four buttons at most) and in the window
+  (the details of a program, the Rule menu, `ctl action ask-lia`). It decides nothing: Lia receives one paragraph with
+  what Douane knows (the program and its package and repository, its process, command line (secrets hidden) and parent,
+  the addresses and ports it was just refused (from the question only: kept in memory while it is pending, never
+  written), its refusals today and in 30 days, the mode, its rule and note) and is asked to answer only. The question
+  comes back at once, and the program stays refused meanwhile. Sent with `fili-ai ask TEXT` (the question) or `fili-ai
+  here TEXT` (the window), the documented commands of the assistant.
 - An application may declare its program's default (`/usr/share/filigrane/shell/firewall/<program>.toml`, from its
   package: root's files for root's programs under `/usr` only), shown with its reason; the user's own rule replaces it.
   A declared "none" or "local network" is the program's own, not inherited by what it starts (the browser it opens).

@@ -1,4 +1,5 @@
-// The rule of the chosen program, beside the list: its name, path and package; where it may go (a choice applies at once,
+// The rule of the chosen program, beside the list: its name, path and package, "Ask Lia's Opinion…" (where the assistant
+// is installed); where it may go (a choice applies at once,
 // without a password unless the setting asks for it when allowing more), why (the note), where the rule comes from, its refusals
 // of the last two weeks, and Delete. A program without a rule (from the Refused list) gets one by choosing a verdict.
 import QtQuick
@@ -26,6 +27,7 @@ Rectangle {
         choosingSites = false;
     }
     readonly property bool interpreter: program !== "" && win.engine.isInterpreter(program)
+    readonly property bool lia: Fili.liaAvailable()
     color: FiliTheme.background
     Rectangle { width: FiliTheme.borderWidth; height: parent.height; color: FiliTheme.divider }
     onProgramChanged: {
@@ -106,6 +108,13 @@ Rectangle {
                 font.family: FiliTheme.font
                 font.pixelSize: FiliTheme.sizeSmall
                 color: FiliTheme.textSecondary
+            }
+            // Lia says what to do with it, knowing what Douane knows; the choice stays below. Only where she is installed
+            FiliButton {
+                visible: panel.lia && !panel.interpreter
+                iconName: "chat"
+                label: Fili.tr("Ask Lia's Opinion…")
+                onClicked: panel.win.askOpinion(panel.program)
             }
             Text {
                 width: parent.width

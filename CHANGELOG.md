@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- "Ask Lia's Opinion…" (Demander à Lia son opinion…), only where the assistant is installed: in the strict question (its
+  last button, and the click on the bubble) and in the window (a button in the details of a program, Rule menu, `ctl
+  action ask-lia`). Lia receives what Douane knows of the program (path, package and repository, process, command line
+  with its secrets hidden, parent, the addresses it was just refused, refusals, mode, rule and note) and the question,
+  and answers only: the choice stays with the user. The strict question comes back at once, the program still refused.
+  The addresses are kept in memory while the question is pending, never written.
+
 ## 0.2.1 - 2026-12-21
 
 - No password for the rules: in the active session, adding, changing and removing a rule, a mode, "Allow once" and the
