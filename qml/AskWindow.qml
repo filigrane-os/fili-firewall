@@ -25,7 +25,7 @@ ApplicationWindow {
     maximumWidth: 520
     visible: true
     color: FiliTheme.surface
-    title: "Douane"
+    title: "Douane — Question"
 
     function choose(key) {
         Fili.answer(key);
