@@ -1,7 +1,7 @@
 // Window of Douane (fili-firewall): what each program may send to the network. The anatomy of every fili-* window
 // (app-window.md of the filigrane-ui skill): sidebar (Outgoing: Programs, Refused; Incoming: Ports), the rule of the chosen
 // program in a panel on the right, the mode in the footer. The window has no power of its own: every change runs
-// `fili-firewall-engine` (outgoing) or `fili-firewall` (incoming), which ask for the password when a change allows more.
+// `fili-firewall-engine` (outgoing) or `fili-firewall` (incoming); polkit decides there whether a change asks for the password.
 // While open it follows the rules files and the refusal counts (inotify), without polling.
 // Shortcuts: Ctrl+1…3 pages, Ctrl+N new rule (or port), Return the rule of the chosen program, Delete removes it (after a
 // confirmation), Ctrl+R read again, Escape closes the details, Ctrl+B sidebar, Ctrl+W close.
@@ -36,6 +36,8 @@ ApplicationWindow {
     readonly property var incoming: JSON.parse(douane.incoming || "null")
     readonly property string mode: douane.mode || "light"
     readonly property bool busy: douane.busy
+    // The setting "Ask for the administrator password to allow a program" (off: no password for the rules)
+    readonly property bool askPassword: douane.askPassword
     readonly property var pages: [
         { id: "programs", label: Fili.tr("Programs"), icon: "list" },
         { id: "refused", label: Fili.tr("Refused"), icon: "circle-off" },
@@ -118,12 +120,17 @@ ApplicationWindow {
         if (!rules.some(r => r.program === program && r.origin !== "package"))
             return;
         confirmThen(Fili.tr("Delete the rule of %1?").replace("%1", nameOf(program)),
-            Fili.tr("The program goes back to what the mode gives it: in light mode, everywhere. Removing a refusal asks for the password."),
+            Fili.tr("The program goes back to what the mode gives it: in light mode, everywhere.")
+                + (win.askPassword ? " " + Fili.tr("Removing a refusal asks for the password.") : ""),
             Fili.tr("Delete"), "engine", ["rule", "rm", program]);
     }
     function nameOf(program) {
         const r = rules.find(x => x.program === program) || refusals.find(x => x.program === program);
         return r ? r.name : program.split("/").pop();
+    }
+    function setAskPassword(on) {
+        if (on !== askPassword)
+            run(on ? Fili.tr("Ask for the password") : Fili.tr("No password"), "engine", ["password", on ? "ask" : "skip"]);
     }
     function setMode(m) {
         if (m !== mode)

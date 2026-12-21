@@ -1,0 +1,14 @@
+// Douane (fili-firewall): the setting "Ask for the administrator password to allow a program". While its mark exists
+// (written by root only: `fili-firewall-engine password ask`), allowing more (`apply`, `once`) asks an administrator,
+// remembered for a few minutes; otherwise the defaults of org.filigrane.douane.policy hold (no password in the active
+// session). polkit.spawn throws when the command fails: no mark, nothing changed.
+polkit.addRule(function (action, subject) {
+    if (action.id != "org.filigrane.douane.apply" && action.id != "org.filigrane.douane.once")
+        return polkit.Result.NOT_HANDLED;
+    try {
+        polkit.spawn(["/usr/bin/test", "-e", "/etc/filigrane/fili-firewall-ask-password"]);
+    } catch (e) {
+        return polkit.Result.NOT_HANDLED;
+    }
+    return polkit.Result.AUTH_ADMIN_KEEP;
+});

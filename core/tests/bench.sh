@@ -20,6 +20,7 @@ export FILI_FIREWALL_AGENTS="$TMP/agent-session"
 export FILI_FIREWALL_ROOT_RULES="$TMP/rules.toml"
 export FILI_FIREWALL_DECLARED="$TMP/declared"
 export FILI_FIREWALL_SUDO=none
+export FILI_FIREWALL_ASK_MARK="$TMP/ask-password"
 export LC_ALL=C
 WAN=1.1.1.1
 GATEWAY=$(ip -4 route show default | awk '{print $3; exit}')
@@ -190,6 +191,12 @@ expect allowed "light again, no rule" "$(run user /usr/bin/bash -c "$(tcp $WAN 4
 "$ENGINE" unload
 [ -e "$FILI_FIREWALL_PIN" ] && { FAIL=$((FAIL + 1)); echo "FAIL  unload left $FILI_FIREWALL_PIN"; }
 expect allowed "after unloading" "$(run user "$TMP/net-none" -c "$(tcp $WAN 443)")"
+
+# The setting "Ask for the administrator password": a mark root writes and polkit reads
+"$ENGINE" password ask && [ -e "$FILI_FIREWALL_ASK_MARK" ] && [ "$("$ENGINE" password)" = ask ] && PASS=$((PASS + 1)) ||
+	{ FAIL=$((FAIL + 1)); echo "FAIL  password ask"; }
+"$ENGINE" password skip && [ ! -e "$FILI_FIREWALL_ASK_MARK" ] && [ "$("$ENGINE" password)" = skip ] && PASS=$((PASS + 1)) ||
+	{ FAIL=$((FAIL + 1)); echo "FAIL  password skip"; }
 
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

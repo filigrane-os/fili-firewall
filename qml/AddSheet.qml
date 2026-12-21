@@ -22,12 +22,13 @@ FiliDialog {
     readonly property string program: typedPath ? typed : chosen
     readonly property bool interpreter: program !== "" && win.engine.isInterpreter(program)
     readonly property var rule: win.rules.find(r => r.program === program && r.origin !== "package") || null
-    // Douane asks for the password when the change lets the program go further than before (as `rules::widening`): its
-    // rule now is the user's, else the one its application declares, else none (it goes everywhere)
+    // With the setting "Ask for the administrator password to allow a program", Douane asks when the change lets the program
+    // go further than before (as `rules::widening`): its rule now is the user's, else the one its application declares,
+    // else none (it goes everywhere)
     readonly property var before: rule || win.rules.find(r => r.program === program) || null
     readonly property var order: ({ all: 1, sites: 2, lan: 3, none: 4 })
     readonly property bool asksPassword: {
-        if (before === null)
+        if (!win.askPassword || before === null)
             return false;
         const a = before.allow, b = allow;
         return order[b] < order[a] || (a === "sites" && b === "lan") || (a === "sites" && b === "sites" && sites.some(n => before.sites.indexOf(n) < 0));

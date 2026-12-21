@@ -173,7 +173,8 @@
   "The incoming firewall of Filigrane is not here": "Le pare-feu entrant de Filigrane n’est pas là",
   "The incoming firewall of Filigrane is not on this computer.": "Le pare-feu entrant de Filigrane n’est pas sur cet ordinateur.",
   "The local network": "Le réseau local",
-  "The program goes back to what the mode gives it: in light mode, everywhere. Removing a refusal asks for the password.": "Le programme revient à ce que le mode lui donne : en mode léger, partout. Retirer un refus demande le mot de passe.",
+  "The program goes back to what the mode gives it: in light mode, everywhere.": "Le programme revient à ce que le mode lui donne : en mode léger, partout.",
+  "Removing a refusal asks for the password.": "Retirer un refus demande le mot de passe.",
   "It may connect to any address, on the internet or on the local network.": "Il peut se connecter à n’importe quelle adresse, sur Internet ou sur le réseau local.",
   "This file is gone: the rule is kept for when it comes back.": "Ce fichier a disparu : la règle est gardée pour son retour.",
   "It may connect to this computer and to the devices of the local network (printer, NAS, phone), nothing beyond the router.": "Il peut se connecter à cet ordinateur et aux appareils du réseau local (imprimante, NAS, téléphone), rien au-delà du routeur.",
@@ -230,5 +231,9 @@
   "Its rule allows {} only, and {} is not one of their addresses.": "Sa règle n’autorise que {}, et {} n’est pas une de leurs adresses.",
   "Its rule refuses every connection; it tried {}.": "Sa règle refuse toute connexion ; il a essayé {}.",
   "port {}": "port {}",
-  "Douane refused {}:": "Douane a refusé {} :"
+  "Douane refused {}:": "Douane a refusé {} :",
+  "Ask for the administrator password to allow a program": "Demander le mot de passe administrateur pour autoriser un programme",
+  "Refusing never asks. Turning Douane off always does.": "Refuser ne le demande jamais. Désactiver Douane le demande toujours.",
+  "Ask for the password": "Demander le mot de passe",
+  "No password": "Sans mot de passe"
 }

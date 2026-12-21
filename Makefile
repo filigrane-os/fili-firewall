@@ -52,6 +52,7 @@ install: build install-data
 install-data:
 	mkdir -p $(DESTDIR)$(DATADIR)/polkit-1/actions
 	sed 's|@BINDIR@|$(BINDIR)|g' data/polkit/org.filigrane.douane.policy.in > $(DESTDIR)$(DATADIR)/polkit-1/actions/org.filigrane.douane.policy
+	install -Dm644 data/polkit/60-fili-firewall.rules $(DESTDIR)$(DATADIR)/polkit-1/rules.d/60-fili-firewall.rules
 	install -Dm644 data/fili-firewall.desktop $(DESTDIR)$(DATADIR)/applications/fili-firewall.desktop
 	install -Dm644 icons/fili-firewall.svg $(DESTDIR)$(DATADIR)/icons/hicolor/scalable/apps/fili-firewall.svg
 	install -Dm644 LICENSE $(DESTDIR)$(DATADIR)/licenses/fili-firewall/LICENSE
@@ -63,7 +64,7 @@ uninstall:
 	rm -f $(DESTDIR)$(SVDIR)/fili-firewall/run $(DESTDIR)$(SVDIR)/fili-firewall/finish $(DESTDIR)$(SVDIR)/fili-firewall/supervise
 	-rmdir $(DESTDIR)$(SVDIR)/fili-firewall
 	rm -f $(DESTDIR)$(BINDIR)/fili-firewall-engine $(DESTDIR)$(BINDIR)/fili-firewall-window $(DESTDIR)$(BINDIR)/douane
-	rm -f $(DESTDIR)$(DATADIR)/polkit-1/actions/org.filigrane.douane.policy
+	rm -f $(DESTDIR)$(DATADIR)/polkit-1/actions/org.filigrane.douane.policy $(DESTDIR)$(DATADIR)/polkit-1/rules.d/60-fili-firewall.rules
 	rm -f $(DESTDIR)$(DATADIR)/applications/fili-firewall.desktop $(DESTDIR)$(DATADIR)/icons/hicolor/scalable/apps/fili-firewall.svg
 	for f in module.toml FirewallModule.qml FirewallPanel.qml i18n/fr.json; do rm -f $(DESTDIR)$(DATADIR)/filigrane/shell/fili-bar/firewall/$$f; done
 	-rmdir $(DESTDIR)$(DATADIR)/filigrane/shell/fili-bar/firewall/i18n $(DESTDIR)$(DATADIR)/filigrane/shell/fili-bar/firewall $(DESTDIR)$(DATADIR)/filigrane/shell/fili-bar
