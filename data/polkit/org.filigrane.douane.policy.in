@@ -16,7 +16,7 @@
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>
-      <allow_active>auth_admin_keep</allow_active>
+      <allow_active>yes</allow_active>
     </defaults>
     <annotate key="org.freedesktop.policykit.exec.path">@BINDIR@/fili-firewall-engine</annotate>
     <annotate key="org.freedesktop.policykit.exec.argv1">apply</annotate>
@@ -55,7 +55,7 @@
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>
-      <allow_active>auth_admin_keep</allow_active>
+      <allow_active>yes</allow_active>
     </defaults>
     <annotate key="org.freedesktop.policykit.exec.path">@BINDIR@/fili-firewall-engine</annotate>
     <annotate key="org.freedesktop.policykit.exec.argv1">once</annotate>
@@ -85,5 +85,31 @@
     </defaults>
     <annotate key="org.freedesktop.policykit.exec.path">@BINDIR@/fili-firewall-engine</annotate>
     <annotate key="org.freedesktop.policykit.exec.argv1">off</annotate>
+  </action>
+  <action id="org.filigrane.douane.password-ask">
+    <description>Ask for the administrator password to allow a program</description>
+    <description xml:lang="fr">Demander le mot de passe administrateur pour autoriser un programme</description>
+    <message>Douane asks for the password to allow more</message>
+    <message xml:lang="fr">Douane demande le mot de passe pour autoriser davantage</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">@BINDIR@/fili-firewall-engine</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">password-ask</annotate>
+  </action>
+  <action id="org.filigrane.douane.password-skip">
+    <description>Allow programs without the administrator password</description>
+    <description xml:lang="fr">Autoriser les programmes sans le mot de passe administrateur</description>
+    <message>Authentication is required to allow programs without the password</message>
+    <message xml:lang="fr">Une authentification est nécessaire pour autoriser les programmes sans mot de passe</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">@BINDIR@/fili-firewall-engine</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">password-skip</annotate>
   </action>
 </policyconfig>

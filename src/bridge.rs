@@ -1,7 +1,7 @@
 // Objects exposed to QML (module Fili.Firewall): Fili, the environment (live theme, translations, window management, as in
 // every fili-* application), and Douane, which reads the rules, the refusals and the incoming settings with the core library
 // and changes them only through the programs that check them (`fili-firewall-engine` and the `fili-firewall` of Filigrane),
-// so that the window has no power of its own: a widening asks for the password there, as on the command line.
+// so that the window has no power of its own: polkit decides there, as on the command line.
 #[cxx_qt::bridge]
 pub mod qobject {
     unsafe extern "C++" {
@@ -116,6 +116,8 @@ pub mod qobject {
         // The programs are in the kernel; the engine is installed
         #[qproperty(bool, loaded, READ, NOTIFY = changed)]
         #[qproperty(bool, installed, READ, NOTIFY = changed)]
+        // Allowing a program asks for the administrator password (`fili-firewall-engine password ask`)
+        #[qproperty(bool, ask_password, cxx_name = "askPassword", READ, NOTIFY = changed)]
         // A change is running (it may wait for the password)
         #[qproperty(bool, busy, READ, NOTIFY = busy_changed)]
         type Douane = super::DouaneRust;
@@ -431,6 +433,7 @@ pub struct DouaneRust {
     incoming: QString,
     loaded: bool,
     installed: bool,
+    ask_password: bool,
     busy: bool,
     // A reload was asked while one ran: once more after it
     reading: bool,
@@ -676,6 +679,7 @@ impl qobject::Douane {
             .to_string();
             let loaded = fili_firewall::engine::loaded();
             let installed = engine_bin().is_file();
+            let ask_password = std::path::Path::new(&fili_firewall::root::ask_mark_path()).exists();
             let _ = qt.queue(move |mut d| {
                 {
                     let mut m = d.as_mut().rust_mut();
@@ -685,6 +689,7 @@ impl qobject::Douane {
                     m.incoming = QString::from(&incoming);
                     m.loaded = loaded;
                     m.installed = installed;
+                    m.ask_password = ask_password;
                     m.reading = false;
                 }
                 d.as_mut().changed();

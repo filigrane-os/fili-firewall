@@ -6,7 +6,7 @@
 // (per day in light mode), one a minute at most per program. The mode decides for the programs without a rule: in medium their first connection is
 // announced once (Refuse, Local network only), in strict they are refused and asked (Allow once, Deny once, Always allow,
 // Local network only, Never); "Deny once" keeps the program refused and unasked while it runs, nothing written; any other
-// answer but "Allow once" becomes a rule of origin "asked" (`fili-firewall-engine rule answer`), and allowing asks for the password. It also watches the folders of the programs that have a rule: a package update puts a
+// answer but "Allow once" becomes a rule of origin "asked" (`fili-firewall-engine rule answer`); no answer asks for a password unless the setting `password ask` is on. It also watches the folders of the programs that have a rule: a package update puts a
 // new file (a new inode) in place, and the kernel would no longer recognise the program; the watcher then asks root to read
 // the rules again (`refresh`, allowed without a password, it changes nothing but the map).
 // Kernel ABI: eBPF instructions, BTF records and bpf attributes have fixed-width fields; descriptors, offsets and

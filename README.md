@@ -10,7 +10,10 @@ the runit service `fili-firewall`; nothing of Douane stays running as root.
 - A refusal holds for everything the program starts (the strictest rule of the line of parents wins): a shell or a script
   launched by a refused application stays refused.
 - Loopback is always allowed; services of the system (below uid 1000) are not filtered.
-- Refusing more needs no password; allowing more asks an administrator (polkit).
+- Adding, changing or removing a rule, and "Allow once", need no password in your session (polkit, as in Little Snitch).
+  Turning Douane off asks an administrator. For the cautious, `fili-firewall-engine password ask` (or the switch of
+  "How Much Should Douane Ask?" in the window) makes allowing more ask for the administrator password again; `password
+  skip` takes it back, and asks.
 - A program that updates itself (each version in its own folder, a link in `PATH` moved at each update, like
   `~/.local/bin/claude`) gets its rule on the link: the rule follows the updates, and the previous version stays
   allowed while it still runs.
@@ -37,6 +40,7 @@ fili-firewall-engine refusals
 fili-firewall-engine status
 fili-firewall-engine off        # take Douane out of the kernel until "on" (asks an administrator), boot included
 fili-firewall-engine on
+fili-firewall-engine password ask   # allowing a program asks for the administrator password ("skip": no more)
 ```
 
 The window (`fili-firewall-window`, `douane`, Douane in the launcher) shows the same: Programs (the rules: where each
@@ -72,6 +76,10 @@ Plan and design: `docs/plan-fili-firewall.md` in the Filigrane repository.
 - Rules are by program, not by site (yet): a browser is all or nothing.
 - A program without a rule of its own run by an interpreter (`python3 script.py`) takes the interpreter's place: give the
   rule to the application that starts it.
+- Without the password, any program running as you can allow itself (`fili-firewall-engine rule add … all`), as it could
+  edit your files. Douane is there to see and stop what your programs send (leaks, trackers, a tool that talks too much),
+  not to hold back malware that already runs on your account, nor root. If you want that line, turn on `password ask`:
+  allowing more then asks an administrator, and refusing more still never does.
 - The ring buffer of refusals is readable and writable by every local user (the watcher of the user moves its read
   position): another account could see which programs were refused, or make notifications be missed.
 

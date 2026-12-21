@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- No password for the rules: in the active session, adding, changing and removing a rule, a mode, "Allow once" and the
+  answers of the strict question no longer ask for the administrator password (polkit `allow_active` yes). Turning
+  Douane off still asks; outside the active session everything asks.
+- `fili-firewall-engine password ask|skip`, and its switch in "How Much Should Douane Ask?": for the cautious, allowing
+  more asks an administrator again (a mark root writes, `/etc/filigrane/fili-firewall-ask-password`, read by the new
+  polkit rule `60-fili-firewall.rules`). Turning it on needs no password, turning it off asks.
+
 ## 0.2.0 - 2026-12-21
 
 - A module of the fili-bar, shipped with the app (`shell/fili-bar/firewall`): a shield, a number for the programs refused

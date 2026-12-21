@@ -1,6 +1,6 @@
 // Douane (fili-firewall): which program may send what to the network. The engine is a set of programs in the kernel,
 // loaded at boot by root; this binary loads them (root verbs) and edits the rules (user verbs).
-use fili_firewall::root::{off_mark_path, read_rules, root_rules_path, run_root, write_atomic};
+use fili_firewall::root::{ask_mark_path, off_mark_path, read_rules, root_rules_path, run_root, write_atomic};
 use fili_firewall::{apps, engine, i18n::tr, rules, watch};
 use std::fmt::Write as _;
 use std::{
@@ -22,10 +22,11 @@ const USAGE: &str = "usage: fili-firewall-engine VERB
   refusals [--days N] [--json]                  refused connections, per program
   status [--json]                               whether the engine is in the kernel
   on | off                                      put Douane in the kernel, or take it out until turned on again
+  password [ask|skip]                           whether allowing a program asks for the administrator password
   declared check FILE...                        check declarations of applications (shell/firewall/*.toml)
   watch                                         notify refusals, follow package updates (started at login)
 root:
-  load [--cgroup PATH]   unload   apply   tighten   refresh   once PATH";
+  load [--cgroup PATH]   unload   apply   tighten   refresh   once PATH   password-ask   password-skip";
 
 // The copy of the rules the kernel enforces: written by root only
 fn need_root() -> Result<(), String> {
@@ -82,7 +83,7 @@ fn root_verb(verb: &str, args: &[String]) -> Result<(), String> {
             }
             Ok(())
         }
-        // Allow once: the program, while it runs (polkit asks as for apply: it allows more)
+        // Allow once: the program, while it runs (polkit treats it as apply: it allows more)
         "once" => {
             let [path] = args else { return Err(USAGE.into()) };
             if !path.starts_with('/') || rules::is_interpreter(path) {
@@ -96,7 +97,7 @@ fn root_verb(verb: &str, args: &[String]) -> Result<(), String> {
         }
         // The whole new rules, read on standard input
         "apply" => install(&stdin_rules()?),
-        // The same, refused when it allows anything the current rules do not: polkit lets it through without a password
+        // The same, refused when it allows anything the current rules do not: polkit never asks for it
         "tighten" => {
             let new = stdin_rules()?;
             let old = read_rules(Path::new(&root_rules_path()))?;
@@ -367,6 +368,39 @@ fn switch_verb(verb: &str, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+// The setting "Ask for the administrator password to allow a program": a mark root writes (`root::ask_mark_path`), read
+// by the polkit rule of Douane. Asking is a tightening (`password-ask`, no password); skipping asks an administrator
+// (`password-skip`). Without an argument it says the current setting.
+fn password_verb(args: &[String]) -> Result<(), String> {
+    let mark = ask_mark_path();
+    match args {
+        [] => {
+            println!("{}", if Path::new(&mark).exists() { "ask" } else { "skip" });
+            Ok(())
+        }
+        [v] if v == "ask" || v == "skip" => {
+            let root = if v == "ask" { "password-ask" } else { "password-skip" };
+            if fili_firewall::sys::euid() != 0 {
+                return run_root(&[root], None);
+            }
+            password_root(root)
+        }
+        _ => Err(USAGE.into()),
+    }
+}
+
+fn password_root(verb: &str) -> Result<(), String> {
+    need_root()?;
+    let mark = ask_mark_path();
+    if verb == "password-ask" {
+        return write_atomic(Path::new(&mark), "", 0o644).map_err(|e| format!("{mark}: {e}"));
+    }
+    match std::fs::remove_file(&mark) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(format!("{mark}: {e}")),
+        _ => Ok(()),
+    }
+}
+
 fn status_verb(args: &[String]) -> Result<(), String> {
     let loaded = engine::loaded();
     let off = !loaded && Path::new(&off_mark_path()).exists();
@@ -413,6 +447,8 @@ fn main() -> ExitCode {
         "refusals" => refusals_verb(rest),
         "status" => status_verb(rest),
         "on" | "off" => switch_verb(verb, rest),
+        "password" => password_verb(rest),
+        "password-ask" | "password-skip" if rest.is_empty() => password_root(verb),
         "declared" => match rest {
             [v, files @ ..] if v == "check" && !files.is_empty() => {
                 let mut bad = Vec::new();

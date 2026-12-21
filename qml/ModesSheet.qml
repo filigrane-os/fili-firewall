@@ -1,5 +1,6 @@
 // The three modes, each in its own frame with its sentence: how much Douane talks and what a program without a rule may
-// do. Shown at the first launch and from the footer; moving towards light asks for the password.
+// do. Shown at the first launch and from the footer. Below, the setting for the cautious: allowing a program asks for the
+// administrator password (off by default; turning it off asks for it).
 import QtQuick
 import Fili.Firewall
 import Fili.UI
@@ -36,6 +37,37 @@ FiliDialog {
                 enabledState: !sheet.win.busy
                 onClicked: sheet.win.setMode(modelData.value)
             }
+        }
+    }
+    Item {
+        width: parent.width
+        height: Math.max(toggle.height, words.implicitHeight)
+        Column {
+            id: words
+            anchors { left: parent.left; right: toggle.left; rightMargin: FiliTheme.space3; verticalCenter: parent.verticalCenter }
+            Text {
+                width: parent.width
+                wrapMode: Text.Wrap
+                text: Fili.tr("Ask for the administrator password to allow a program")
+                font.family: FiliTheme.font
+                font.pixelSize: FiliTheme.size
+                color: FiliTheme.text
+            }
+            Text {
+                width: parent.width
+                wrapMode: Text.Wrap
+                text: Fili.tr("Refusing never asks. Turning Douane off always does.")
+                font.family: FiliTheme.font
+                font.pixelSize: FiliTheme.sizeSmall
+                color: FiliTheme.textSecondary
+            }
+        }
+        FiliSwitch {
+            id: toggle
+            anchors { right: parent.right; verticalCenter: parent.verticalCenter }
+            checked: sheet.win.askPassword
+            switchable: !sheet.win.busy
+            onToggled: sheet.win.setAskPassword(!checked)
         }
     }
 }

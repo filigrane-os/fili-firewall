@@ -1,5 +1,5 @@
-// The rule of the chosen program, beside the list: its name, path and package; where it may go (a choice applies at once:
-// refusing more needs no password, allowing more asks for it), why (the note), where the rule comes from, its refusals
+// The rule of the chosen program, beside the list: its name, path and package; where it may go (a choice applies at once,
+// without a password unless the setting asks for it when allowing more), why (the note), where the rule comes from, its refusals
 // of the last two weeks, and Delete. A program without a rule (from the Refused list) gets one by choosing a verdict.
 import QtQuick
 import Fili.Firewall
