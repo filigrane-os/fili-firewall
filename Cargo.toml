@@ -5,7 +5,7 @@ members = [".", "core"]
 
 [package]
 name = "fili-firewall"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 description = "Douane (fili-firewall): what each program may send to the network"
 license = "GPL-3.0-or-later"

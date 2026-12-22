@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 - 2026-12-22
 
 - The strict question opens a small window of its own instead of a notification (`fili-firewall-window --ask`, floated
   by niri on its title "Douane — Question"): every answer is there, "Never" and "Ask Lia's Opinion…" included (the
