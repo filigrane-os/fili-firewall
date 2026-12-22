@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- The strict question opens a small window of its own instead of a notification (`fili-firewall-window --ask`, floated
+  by niri on its title "Douane — Question"): every answer is there, "Never" and "Ask Lia's Opinion…" included (the
+  notification showed four buttons at most), each with a sentence that says what it does (and that it asks for the
+  administrator password when the setting `password ask` is on). Above them, what is known of the connection: the
+  program, its command line (secrets hidden), the address and port it tried (this computer, local network or Internet,
+  and the usual service). Its cross and Escape decide nothing, like a dismissed notification: the question comes back
+  after 5 minutes, 15 minutes, then every hour. "Ask Lia's Opinion…" asks her and opens the same question again without
+  it. Where the window cannot open (no display, no Qt), the notification asks as before.
+
 ## 0.3.0 - 2026-12-21
 
 - "Ask Lia's Opinion…" (Demander à Lia son opinion…), only where the assistant is installed: in the strict question (its

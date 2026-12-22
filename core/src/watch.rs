@@ -4,16 +4,18 @@
 // looks broken otherwise, and its own error ("could not connect") does not say who refused it. A process with a terminal
 // gets one line there, under the command that failed; the others a notification, one per program and address per hour
 // (per day in light mode), one a minute at most per program. The mode decides for the programs without a rule: in medium their first connection is
-// announced once (Refuse, Local network only), in strict they are refused and asked (Allow once, Deny once, Always allow,
+// announced once (Refuse, Local network only), in strict they are refused and asked, in a window of its own with the facts
+// of the connection and what each answer does (`fili-firewall-window --ask`; a notification where it cannot open, the
+// cross or Escape decide nothing and the question comes back later, CLOSED_WAIT): Allow once, Deny once, Always allow,
 // Local network only, Never, and "Ask Lia's opinion…" where the assistant is installed: it decides nothing, hands Lia
-// what Douane knows (opinion.rs) and asks the same question again at once); "Deny once" keeps the program refused and unasked while it runs, nothing written; any other
+// what Douane knows (opinion.rs) and asks the same question again at once; "Deny once" keeps the program refused and unasked while it runs, nothing written; any other
 // answer but "Allow once" becomes a rule of origin "asked" (`fili-firewall-engine rule answer`); no answer asks for a password unless the setting `password ask` is on. It also watches the folders of the programs that have a rule: a package update puts a
 // new file (a new inode) in place, and the kernel would no longer recognise the program; the watcher then asks root to read
 // the rules again (`refresh`, allowed without a password, it changes nothing but the map).
 // Kernel ABI: eBPF instructions, BTF records and bpf attributes have fixed-width fields; descriptors, offsets and
 // immediates are stored as the kernel defines them, sign and width reinterpreted on purpose
 #![allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss)]
-use crate::{apps, bpf, engine, i18n::tr, ident, opinion, progs, rules};
+use crate::{apps, bpf, engine, i18n::tr, ident, opinion, progs, root, rules};
 use std::fmt::Write as _;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -269,30 +271,161 @@ fn question_state(p: &mut Pending, path: &str, now: Instant) -> Option<bool> {
     }
 }
 
-// The answers of the strict question, "Allow once" and "Deny once" first: neither is a rule. "Ask Lia's opinion…" last,
-// where the assistant is installed: not an answer, the question comes back at once
-fn strict_buttons(lia: bool) -> Vec<(&'static str, String)> {
-    let mut b = vec![
-        ("once", tr("Allow once", &[])),
-        ("deny", tr("Deny once", &[])),
-        ("all", tr("Always allow", &[])),
-        ("lan", tr("Local network only", &[])),
-        ("none", tr("Never", &[])),
-    ];
-    if lia {
-        b.push((LIA, tr("Ask Lia's Opinion…", &[])));
-    }
-    b
+// One answer of a question: its key (what the watcher does with it), its label, and what it does, said in full (under the
+// label in the window; a bubble has no room for it)
+#[derive(Clone, Debug, PartialEq)]
+struct Choice {
+    key: &'static str,
+    label: String,
+    hint: String,
 }
 
-// The key of "Ask Lia's opinion…"; "default" is the click on the bubble, which asks her too where she is offered
+fn choice(key: &'static str, label: String, hint: String) -> Choice {
+    Choice { key, label, hint }
+}
+
+// What an answer that lets the program out costs when the setting asks for it (`fili-firewall-engine password ask`)
+fn with_password(text: String, password: bool) -> String {
+    if password { format!("{text} {}", tr("Asks for the administrator password.", &[])) } else { text }
+}
+
+fn password_asked() -> bool {
+    Path::new(&root::ask_mark_path()).exists()
+}
+
+// The answers of the strict question, "Allow once" and "Deny once" first: neither is a rule. "Ask Lia's opinion…" last,
+// where the assistant is installed: not an answer, the question comes back at once
+fn strict_choices(lia: bool, password: bool) -> Vec<Choice> {
+    let mut c = vec![
+        choice(
+            "once",
+            tr("Allow once", &[]),
+            with_password(tr("It may connect until it quits; nothing is kept, and Douane asks again next time.", &[]), password),
+        ),
+        choice(
+            "deny",
+            tr("Deny once", &[]),
+            tr("It stays refused until it quits, without more questions; nothing is kept, and Douane asks again next time.", &[]),
+        ),
+        choice(
+            "all",
+            tr("Always allow", &[]),
+            with_password(tr("A rule: it may connect anywhere, to the Internet too.", &[]), password),
+        ),
+        choice(
+            "lan",
+            tr("Local network only", &[]),
+            with_password(tr("A rule: this computer and the local network (printers, NAS), never the Internet.", &[]), password),
+        ),
+        choice("none", tr("Never", &[]), tr("A rule: every connection refused, with no more questions about it.", &[])),
+    ];
+    if lia {
+        c.push(choice(
+            LIA,
+            tr("Ask Lia's Opinion…", &[]),
+            tr(
+                "Lia reads what Douane knows of this program and answers in her window. It decides nothing: you choose here.",
+                &[],
+            ),
+        ));
+    }
+    c
+}
+
+// The key of "Ask Lia's opinion…"; "default" is the click on a bubble, which asks her too where she is offered
 const LIA: &str = "lia";
 
-// What the question does once Lia was asked: the same question, without asking her again, and a word that the choice is
-// still to make
-fn after_lia(buttons: &[(&str, String)], body: &str) -> (Vec<(String, String)>, String) {
-    let kept = buttons.iter().filter(|(k, _)| *k != LIA && *k != "default").map(|(k, l)| ((*k).to_string(), l.clone())).collect();
-    (kept, format!("{body} {}", tr("Lia gives her opinion in her window; the choice stays yours, here.", &[])))
+// A question: what it is about, the facts of the connection (label, value) and the answers. `more` is said in a
+// notification only: in the window each answer says what it does
+#[derive(Clone, Debug, PartialEq)]
+struct Question {
+    title: String,
+    body: String,
+    more: String,
+    rows: Vec<(String, String)>,
+    choices: Vec<Choice>,
+}
+
+impl Question {
+    fn offers_lia(&self) -> bool {
+        self.choices.iter().any(|c| c.key == LIA)
+    }
+
+    // What the question becomes once Lia was asked: the same question, without asking her again, and a word that the
+    // choice is still to make
+    fn after_lia(&self) -> Question {
+        Question {
+            choices: self.choices.iter().filter(|c| c.key != LIA).cloned().collect(),
+            body: format!("{} {}", self.body, tr("Lia gives her opinion in her window; the choice stays yours, here.", &[])),
+            ..self.clone()
+        }
+    }
+
+    // What the window reads (`fili-firewall-window --ask JSON`, qml/AskWindow.qml)
+    fn json(&self) -> String {
+        let rows: Vec<String> = self.rows.iter().map(|(k, v)| format!("[{},{}]", json_string(k), json_string(v))).collect();
+        let choices: Vec<String> = self
+            .choices
+            .iter()
+            .map(|c| {
+                format!(
+                    "{{\"key\":{},\"label\":{},\"hint\":{}}}",
+                    json_string(c.key),
+                    json_string(&c.label),
+                    json_string(&c.hint)
+                )
+            })
+            .collect();
+        format!(
+            "{{\"title\":{},\"text\":{},\"rows\":[{}],\"choices\":[{}]}}",
+            json_string(&self.title),
+            json_string(&self.body),
+            rows.join(","),
+            choices.join(",")
+        )
+    }
+
+    // The same as a notification (when the window cannot open): the buttons of a bubble are few (four in the fili-shell),
+    // so "Ask Lia's opinion…" is also the click on the bubble, and said
+    fn notify_args(&self) -> Vec<String> {
+        let mut args: Vec<String> = ["-a", "Douane", "-i", "fili-firewall", "-u", "critical"].map(String::from).to_vec();
+        for c in &self.choices {
+            args.push("-A".into());
+            args.push(format!("{}={}", c.key, c.label));
+        }
+        let mut body = if self.more.is_empty() { self.body.clone() } else { format!("{} {}", self.body, self.more) };
+        if self.offers_lia() {
+            args.push("-A".into());
+            args.push(format!("default={}", tr("Ask Lia's Opinion…", &[])));
+            body = format!("{body} {}", tr("Click the bubble to ask Lia's opinion.", &[]));
+        }
+        args.push(self.title.clone());
+        args.push(body);
+        args
+    }
+}
+
+// What is known of the connection, shown in the window so the answer can be an informed one: the program, its command
+// line (cut, the values of secret-looking options hidden), where it went and what that probably is
+fn details(e: &progs::Event, path: &str) -> Vec<(String, String)> {
+    let mut rows = vec![(tr("Program", &[]), path.to_string())];
+    let line = opinion::command_of(e.pid);
+    if !line.is_empty() && line != path {
+        rows.push((tr("Command", &[]), line));
+    }
+    let mut value = destination(e.address(), e.port());
+    match e.address() {
+        Some(a) if a.is_loopback() => value = format!("{value} ({})", tr("this computer", &[])),
+        Some(a) if opinion::is_local(a) => value = format!("{value} ({})", tr("local network", &[])),
+        Some(_) => value = format!("{value} ({})", tr("Internet", &[])),
+        None => {}
+    }
+    let service = opinion::service(e.port());
+    if !service.is_empty() {
+        value = format!("{value}, {service}");
+    }
+    rows.push((tr("Destination", &[]), value));
+    rows
 }
 
 // Keeps the programs refused once that still run
@@ -300,42 +433,41 @@ fn forget_gone(denied: &mut BTreeSet<String>, runs: impl Fn(&str) -> bool) {
     denied.retain(|p| runs(p));
 }
 
-fn notify_args(title: &str, body: &str, buttons: &[(String, String)]) -> Vec<String> {
-    let mut args: Vec<String> = ["-a", "Douane", "-i", "fili-firewall", "-u", "critical"].map(String::from).to_vec();
-    for (key, label) in buttons {
-        args.push("-A".into());
-        args.push(format!("{key}={label}"));
-    }
-    args.push(title.into());
-    args.push(body.into());
-    args
+// The question in a window of its own: Some(the key chosen), Some("") when closed without an answer (the cross, Escape),
+// None when the window could not open (no Qt, no display: the notification then asks)
+fn in_window(q: &Question) -> Option<String> {
+    let out = Command::new("fili-firewall-window")
+        .args(["--ask", &q.json()])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-// A notification with buttons, waited for in a thread: the button chosen (all, lan or none) becomes the rule of `path`;
-// "once" allows it while it runs, "deny" keeps it refused and unasked while it runs. A strict question closed without an
-// answer (`question`) is asked again after CLOSED_WAIT. "lia" (or the click on the bubble, when she is offered) hands Lia
-// the brief of the program (`name`), then asks the same question again: the program stays refused meanwhile
-fn ask(title: &str, body: &str, buttons: &[(&str, String)], path: &str, name: &str, answers: &Answers, question: bool) {
+// The question in a notification with buttons: the key of the button, "default" for the click on the bubble ("lia" where
+// she is offered), "" when dismissed; None without notify-send
+fn in_bubble(q: &Question) -> Option<String> {
+    let out = Command::new("notify-send").args(q.notify_args()).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    let choice = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    Some(if choice == "default" && q.offers_lia() { LIA.to_string() } else { choice })
+}
+
+// A question, waited for in a thread: the strict one (`question`) in its window, or in a notification where the window
+// cannot open; the first connection announced in medium mode always in a notification. The answer chosen (all, lan or none)
+// becomes the rule of `path`; "once" allows it while it runs, "deny" keeps it refused and unasked while it runs. A strict
+// question closed without an answer (`question`) is asked again after CLOSED_WAIT. "lia" hands Lia the brief of the
+// program (`name`), then asks the same question again: the program stays refused meanwhile
+fn ask(q: Question, path: &str, name: &str, answers: &Answers, question: bool) {
     let Ok(exe) = env::current_exe() else { return };
-    let lia = buttons.iter().any(|(k, _)| *k == LIA);
-    let mut shown: Vec<(String, String)> = buttons.iter().map(|(k, l)| ((*k).to_string(), l.clone())).collect();
-    if lia {
-        shown.push(("default".into(), tr("Ask Lia's Opinion…", &[])));
-    }
-    // The buttons of a bubble are few (four in the fili-shell): the click on it is said, and asks Lia too
-    let first = if lia { format!("{body} {}", tr("Click the bubble to ask Lia's opinion.", &[])) } else { body.to_string() };
-    let mut args = notify_args(title, &first, &shown);
-    let (kept, body_after) = after_lia(buttons, body);
-    let again = notify_args(title, &body_after, &kept);
     let (path, name) = (path.to_string(), name.to_string());
     let answers = Arc::clone(answers);
     std::thread::spawn(move || {
+        let mut q = q;
         let choice = loop {
-            let Ok(out) = Command::new("notify-send").args(&args).stdin(Stdio::null()).stderr(Stdio::null()).output() else {
-                return;
-            };
-            let choice = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !(lia && matches!(choice.as_str(), LIA | "default")) || args == again {
+            let shown = if question { in_window(&q) } else { None };
+            let Some(choice) = shown.or_else(|| in_bubble(&q)) else { return };
+            if choice != LIA || !q.offers_lia() {
                 break choice;
             }
             // Read when asked, so that the attempts made since the question are in it
@@ -345,7 +477,7 @@ fn ask(title: &str, body: &str, buttons: &[(&str, String)], path: &str, name: &s
                 .and_then(|a| a.tried.get(&path).cloned())
                 .map_or((None, Vec::new()), |(pid, t)| (Some(pid), t));
             opinion::ask(&opinion::brief(&opinion::gather(&path, &name, pid, Some(tried), true)), false);
-            args.clone_from(&again);
+            q = q.after_lia();
         };
         let answered = matches!(choice.as_str(), "once" | "deny" | "all" | "lan" | "none");
         if let Ok(mut a) = answers.lock() {
@@ -419,18 +551,20 @@ impl Notifier {
         });
         let _ = fs::create_dir_all(state_dir()).and_then(|()| fs::write(announced_path(), text));
         let name = apps::name_of(&path, &self.launchers);
-        ask(
-            &tr("{} used the network for the first time", &[&name]),
-            &tr(
+        let q = Question {
+            title: tr("{} used the network for the first time", &[&name]),
+            body: tr(
                 "It has no rule, so Douane let it through. Refuse it, or keep it to the local network; nothing to do to let it go on.",
                 &[],
             ),
-            &[("none", tr("Refuse", &[])), ("lan", tr("Local network only", &[]))],
-            &path,
-            &name,
-            &self.answers,
-            false,
-        );
+            more: String::new(),
+            rows: Vec::new(),
+            choices: vec![
+                choice("none", tr("Refuse", &[]), String::new()),
+                choice("lan", tr("Local network only", &[]), String::new()),
+            ],
+        };
+        ask(q, &path, &name, &self.answers, false);
     }
 
     fn refused(&mut self, e: &progs::Event, counts: &mut Counts) {
@@ -473,18 +607,17 @@ impl Notifier {
         // Strict: no rule yet, so a question; the answer is the rule
         if let Some(asked) = asked {
             let name = apps::name_of(&asked, &self.launchers);
-            ask(
-                &tr("{} wants the network", &[&name]),
-                &tr(
-                    "No rule yet, so its connection was refused. Your answer becomes its rule, but for Allow once and Deny once: they last until it quits, nothing is kept, and Douane asks again next time.",
+            let q = Question {
+                title: tr("{} wants the network", &[&name]),
+                body: tr("No rule yet, so its connection was refused.", &[]),
+                more: tr(
+                    "Your answer becomes its rule, but for Allow once and Deny once: they last until it quits, nothing is kept, and Douane asks again next time.",
                     &[],
                 ),
-                &strict_buttons(opinion::available()),
-                &asked,
-                &name,
-                &self.answers,
-                true,
-            );
+                rows: details(e, &asked),
+                choices: strict_choices(opinion::available(), password_asked()),
+            };
+            ask(q, &asked, &name, &self.answers, true);
             return;
         }
         let name = apps::name_of(&path, &self.launchers);
@@ -749,25 +882,72 @@ pub fn run() -> io::Result<()> {
 mod tests {
     use super::*;
 
-    // "Deny once" comes right after "Allow once", before the answers that become rules
+    // "Deny once" comes right after "Allow once", before the answers that become rules; each says what it does, the
+    // password only when the setting asks for it, never for "Never"
     #[test]
     fn deny_once_follows_allow_once() {
-        let keys: Vec<&str> = strict_buttons(false).iter().map(|(k, _)| *k).collect();
+        let c = strict_choices(false, false);
+        let keys: Vec<&str> = c.iter().map(|c| c.key).collect();
         assert_eq!(keys, ["once", "deny", "all", "lan", "none"]);
+        assert!(c.iter().all(|c| !c.hint.is_empty() && !c.hint.contains("password")));
+        let asked: Vec<&str> =
+            strict_choices(false, true).iter().filter(|c| c.hint.contains("password")).map(|c| c.key).collect();
+        assert_eq!(asked, ["once", "all", "lan"]);
     }
 
-    // "Ask Lia's opinion…" only where she is installed, last; once asked, the same question comes back without it (and
-    // without the click on the bubble), saying the choice is still to make
+    // "Ask Lia's opinion…" only where she is installed, last; once asked, the same question comes back without it,
+    // saying the choice is still to make
     #[test]
     fn asking_lia_keeps_the_question() {
-        let b = strict_buttons(true);
-        assert_eq!(b.last().map(|(k, l)| (*k, l.as_str())), Some((LIA, "Ask Lia's Opinion…")));
-        let mut with_click = b.clone();
-        with_click.push(("default", String::new()));
-        let (kept, body) = after_lia(&with_click, "No rule yet.");
-        let keys: Vec<&str> = kept.iter().map(|(k, _)| k.as_str()).collect();
+        let q = Question {
+            title: "a wants the network".into(),
+            body: "No rule yet.".into(),
+            more: String::new(),
+            rows: vec![("Program".into(), "/usr/bin/a".into())],
+            choices: strict_choices(true, false),
+        };
+        assert_eq!(q.choices.last().map(|c| (c.key, c.label.as_str())), Some((LIA, "Ask Lia's Opinion…")));
+        let again = q.after_lia();
+        let keys: Vec<&str> = again.choices.iter().map(|c| c.key).collect();
         assert_eq!(keys, ["once", "deny", "all", "lan", "none"]);
-        assert!(body.starts_with("No rule yet. ") && body.contains("the choice stays yours"));
+        assert!(again.body.starts_with("No rule yet. ") && again.body.contains("the choice stays yours"));
+        assert_eq!((again.title.as_str(), &again.rows), (q.title.as_str(), &q.rows));
+        assert!(!again.offers_lia() && !again.after_lia().body.is_empty());
+    }
+
+    // The bubble (no window) has all the answers as buttons; Lia also on the click of the bubble, said in its text
+    #[test]
+    fn bubble_when_no_window() {
+        let q = Question {
+            title: "t".into(),
+            body: "b".into(),
+            more: "m".into(),
+            rows: Vec::new(),
+            choices: strict_choices(true, false),
+        };
+        let args = q.notify_args();
+        let buttons: Vec<&str> =
+            args.iter().filter_map(|a| a.split_once('=').map(|(k, _)| k)).filter(|k| !k.contains(' ')).collect();
+        assert_eq!(buttons, ["once", "deny", "all", "lan", "none", LIA, "default"]);
+        assert!(args.last().is_some_and(|b| b.starts_with("b m ") && b.contains("Click the bubble")));
+        let plain = q.after_lia().notify_args();
+        assert!(!plain.iter().any(|a| a.starts_with("default=")) && !plain.last().unwrap().contains("Click the bubble"));
+    }
+
+    // What the window reads: valid JSON with the facts and, for each answer, its key, label and what it does
+    #[test]
+    fn window_reads_the_question() {
+        let q = Question {
+            title: "\"a\" wants".into(),
+            body: "line\nnext".into(),
+            more: "not in the window".into(),
+            rows: vec![("Program".into(), "/usr/bin/a".into())],
+            choices: vec![choice("none", tr("Never", &[]), "x".into())],
+        };
+        assert_eq!(
+            q.json(),
+            r#"{"title":"\"a\" wants","text":"line\u000anext","rows":[["Program","/usr/bin/a"]],"choices":[{"key":"none","label":"Never","hint":"x"}]}"#
+        );
     }
 
     // The attempts of a pending question are counted per address, for a bounded number of programs, and dropped with it

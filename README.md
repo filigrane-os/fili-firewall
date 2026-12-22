@@ -20,11 +20,16 @@ the runit service `fili-firewall`; nothing of Douane stays running as root.
 - Modes: `light` (default, a program without a rule goes out); `medium` (its first connection is announced, and a
   program the user owns, or one run by an agent's session (Lia's `fili-ai-session` and `fili-ai-daemon`), is refused and asked); `strict` (a program without a rule is refused, then asked: Allow once,
   Deny once, Always allow, Local network only, Never). "Allow once" / "Deny once" are not rules: they last while the
-  program runs (Deny once: still refused, not asked again), nothing is kept, and Douane asks again at its next launch. Closing the question (its cross, Escape)
+  program runs (Deny once: still refused, not asked again), nothing is kept, and Douane asks again at its next launch.
+  The question is a small window of its own (`fili-firewall-window --ask`, floated by niri on its title "Douane —
+  Question"): the program, its command line (secrets hidden), the address and port it tried (this computer, local
+  network or Internet, and the usual service), and each answer with a sentence that says what it does. Where the window
+  cannot open (no display, no Qt), a notification asks instead. Closing the question (its cross, Escape)
   decides nothing: the connection stays refused and the question comes back if the program still tries, 5 minutes after the first close,
   15 minutes after the second, then every hour (until it quits or gets an answer).
 - "Ask Lia's Opinion…", where the assistant is installed (`fili-ai-daemon` in `PATH`; hidden otherwise): in the strict
-  question (a button, and the click on the bubble, since the fili-shell shows four buttons at most) and in the window
+  question (an answer of its window; in the notification, a button and the click on the bubble, since the fili-shell
+  shows four buttons at most) and in the window
   (the details of a program, the Rule menu, `ctl action ask-lia`). It decides nothing: Lia receives one paragraph with
   what Douane knows (the program and its package and repository, its process, command line (secrets hidden) and parent,
   the addresses and ports it was just refused (from the question only: kept in memory while it is pending, never
