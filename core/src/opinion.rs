@@ -118,7 +118,7 @@ fn redact(args: &[String]) -> Vec<String> {
     out
 }
 
-fn command_of(pid: u32) -> String {
+pub(crate) fn command_of(pid: u32) -> String {
     let raw = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
     let args: Vec<String> =
         raw.split(|b| *b == 0).filter(|a| !a.is_empty()).map(|a| String::from_utf8_lossy(a).into_owned()).collect();
@@ -181,7 +181,7 @@ pub fn gather(path: &str, name: &str, pid: Option<u32>, tried: Option<Vec<Tried>
     }
 }
 
-fn is_local(a: IpAddr) -> bool {
+pub(crate) fn is_local(a: IpAddr) -> bool {
     match a {
         IpAddr::V4(a) => a.is_loopback() || a.is_private() || a.is_link_local() || a.is_broadcast() || a.is_multicast(),
         IpAddr::V6(a) => {
@@ -194,7 +194,7 @@ fn is_local(a: IpAddr) -> bool {
     }
 }
 
-fn service(port: u16) -> &'static str {
+pub(crate) fn service(port: u16) -> &'static str {
     match port {
         22 => "SSH",
         25 | 465 | 587 => "SMTP",

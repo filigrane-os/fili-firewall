@@ -36,6 +36,9 @@ pub mod qobject {
         fn theme_json(self: &Fili) -> QString;
         #[qinvokable]
         fn tr(self: &Fili, text: &QString) -> QString;
+        // The answer of a question (`--ask`): written on standard output, where the watcher reads it
+        #[qinvokable]
+        fn answer(self: &Fili, key: &QString);
         #[qinvokable]
         #[cxx_name = "windowControl"]
         fn window_control(self: &Fili) -> bool;
@@ -280,7 +283,10 @@ impl cxx_qt::Initialize for qobject::Fili {
             })
             .is_ok()
         });
-        // Commands from `fili-firewall ctl`
+        // Commands from `fili-firewall ctl` (not for a question of the watcher: it is not the window ctl talks to)
+        if std::env::args().any(|a| a == "--ask") {
+            return;
+        }
         let qt = self.qt_thread();
         crate::ctl::serve(move |id, verb, arg| {
             let _ = qt.queue(move |mut f| f.as_mut().command(id, &QString::from(&verb), &QString::from(&arg)));
@@ -301,6 +307,13 @@ impl qobject::Fili {
 
     pub fn tr(&self, text: &QString) -> QString {
         QString::from(i18n::tr(&text.to_string()))
+    }
+
+    pub fn answer(&self, key: &QString) {
+        use std::io::Write;
+        let mut out = std::io::stdout();
+        let _ = writeln!(out, "{key}");
+        let _ = out.flush();
     }
 
     pub fn window_control(&self) -> bool {

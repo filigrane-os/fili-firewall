@@ -5,7 +5,9 @@ use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QString, QUrl};
 
 pub fn run() -> ! {
     // One window: a second launch brings the open one to the front. A picture of the window (--shot) is always a new one
-    if !std::env::args().any(|a| a == "--shot")
+    let asking = std::env::args().any(|a| a == "--ask");
+    if !asking
+        && !std::env::args().any(|a| a == "--shot")
         && let Some(pid) = ctl::windows().first()
         && window::focus_pid(*pid)
     {
@@ -15,6 +17,8 @@ pub fn run() -> ! {
     logs::capture_qt();
     let mut app = QGuiApplication::new();
     QGuiApplication::set_desktop_file_name(&QString::from("fili-firewall"));
+    // A question of the watcher (`--ask JSON`) is a small window of its own; it must not take the context of the big one
+    let main = if asking { "AskWindow.qml" } else { "Main.qml" };
     let mut engine = QQmlApplicationEngine::new();
     if let Some(mut engine) = engine.as_mut() {
         // Development (`make run`): the QML is read from the source folders instead of the binary
@@ -22,12 +26,14 @@ pub fn run() -> ! {
             engine.as_mut().add_import_path(&QString::from(&dir));
         }
         match std::env::var("FILI_QML_DIR") {
-            Ok(dir) => engine.load(&QUrl::from(&format!("file://{dir}/Main.qml"))),
-            Err(_) => engine.load(&QUrl::from("qrc:/qt/qml/Fili/Firewall/qml/Main.qml")),
+            Ok(dir) => engine.load(&QUrl::from(&format!("file://{dir}/{main}"))),
+            Err(_) => engine.load(&QUrl::from(&format!("qrc:/qt/qml/Fili/Firewall/qml/{main}"))),
         }
     }
     let code = app.as_mut().map_or(1, |app| app.exec());
-    context::clear();
+    if !asking {
+        context::clear();
+    }
     std::process::exit(code);
 }
 

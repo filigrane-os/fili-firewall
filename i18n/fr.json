@@ -194,7 +194,8 @@
   "{} used the network for the first time": "{} a utilisé le réseau pour la première fois",
   "It has no rule, so Douane let it through. Refuse it, or keep it to the local network; nothing to do to let it go on.": "Il n’a pas de règle, Douane l’a laissé passer. Refusez-le ou limitez-le au réseau local ; rien à faire pour le laisser continuer.",
   "{} wants the network": "{} veut accéder au réseau",
-  "No rule yet, so its connection was refused. Your answer becomes its rule, but for Allow once and Deny once: they last until it quits, nothing is kept, and Douane asks again next time.": "Pas encore de règle : sa connexion a été refusée. Votre réponse devient sa règle, sauf Autoriser une fois et Refuser une fois : elles durent jusqu’à ce qu’il quitte, rien n’est gardé et Douane redemande la fois suivante.",
+  "No rule yet, so its connection was refused.": "Pas encore de règle : sa connexion a été refusée.",
+  "Your answer becomes its rule, but for Allow once and Deny once: they last until it quits, nothing is kept, and Douane asks again next time.": "Votre réponse devient sa règle, sauf Autoriser une fois et Refuser une fois : elles durent jusqu’à ce qu’il quitte, rien n’est gardé et Douane redemande la fois suivante.",
   "Refuse": "Refuser",
   "Never": "Jamais",
   "Allow once": "Autoriser une fois",
@@ -269,5 +270,17 @@
   "Its rule: {}.": "Sa règle : {}.",
   "Its note: {}.": "Sa note : {}.",
   "To propose a rule, you may open its sheet in the window of Douane for me to confirm: fili-firewall ctl action new-rule {}.": "Pour proposer une règle, tu peux ouvrir sa feuille dans la fenêtre de Douane pour que je la confirme : fili-firewall ctl action new-rule {}.",
-  "More with fili-firewall rule list --json and fili-firewall refusals --json.": "Plus avec fili-firewall rule list --json et fili-firewall refusals --json."
+  "More with fili-firewall rule list --json and fili-firewall refusals --json.": "Plus avec fili-firewall rule list --json et fili-firewall refusals --json.",
+  "A rule: every connection refused, with no more questions about it.": "Une règle : toute connexion refusée, sans plus de question à son sujet.",
+  "A rule: it may connect anywhere, to the Internet too.": "Une règle : il peut se connecter partout, Internet compris.",
+  "A rule: this computer and the local network (printers, NAS), never the Internet.": "Une règle : cet ordinateur et le réseau local (imprimantes, NAS), jamais Internet.",
+  "Asks for the administrator password.": "Demande le mot de passe administrateur.",
+  "Closing this window decides nothing: Douane asks again later.": "Fermer cette fenêtre ne décide rien : Douane redemandera plus tard.",
+  "Command": "Commande",
+  "Destination": "Destination",
+  "It may connect until it quits; nothing is kept, and Douane asks again next time.": "Il peut se connecter jusqu’à ce qu’il quitte ; rien n’est gardé, Douane redemande la fois suivante.",
+  "It stays refused until it quits, without more questions; nothing is kept, and Douane asks again next time.": "Il reste refusé jusqu’à ce qu’il quitte, sans autre question ; rien n’est gardé, Douane redemande la fois suivante.",
+  "Lia reads what Douane knows of this program and answers in her window. It decides nothing: you choose here.": "Lia lit ce que Douane sait de ce programme et répond dans sa fenêtre. Cela ne décide rien : vous choisissez ici.",
+  "Program": "Programme",
+  "this computer": "cet ordinateur"
 }
