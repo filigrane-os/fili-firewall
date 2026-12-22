@@ -84,6 +84,13 @@ sudo make bench # the engine in the real kernel, attached to a test cgroup only
 
 Plan and design: `docs/plan-fili-firewall.md` in the Filigrane repository.
 
+## Weight
+
+| Version | Measured | CPU | RAM (RSS) |
+|---|---|---|---|
+| 0.4.0 | watcher (`fili-firewall-engine watch`), at rest | 0 % (waits on the ring buffer) | ~3 MiB |
+| 0.4.0 | question window, only while a question is open | ~4 % at start | ~130 MiB |
+
 ## Limits
 
 - Rules are by program, not by site (yet): a browser is all or nothing.
