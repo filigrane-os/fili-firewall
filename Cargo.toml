@@ -20,7 +20,7 @@ fili-firewall-core = { path = "core" }
 cxx = "1.0.205"
 cxx-qt = "0.10.0"
 cxx-qt-lib = { version = "0.10.0", features = ["qt_gui", "qt_qml"] }
-fili-ui = { git = "https://github.com/filigrane-os/fili-ui", tag = "v0.41.0" }
+fili-ui = { git = "https://github.com/filigrane-os/fili-ui", tag = "v0.43.0" }
 env_logger = { version = "0.11", default-features = false }
 libc = "0.2.191"
 log = "0.4"
