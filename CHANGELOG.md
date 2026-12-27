@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.0 - 2026-12-27
+
+- Themes may bring ornaments ([decor] of the theme file, see the noel theme): snow, a frame and figures around the window, in the sidebar, on dialogs and buttons. A window that is already open takes them, and gives them back, when the theme changes. Nothing changes under a theme without them (fili-ui kit v0.43.1).
+
 ## 0.4.0 - 2026-12-22
 
 - The strict question opens a small window of its own instead of a notification (`fili-firewall-window --ask`, floated
