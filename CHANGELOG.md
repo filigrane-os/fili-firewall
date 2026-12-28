@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.0 - 2026-12-28
+
+- The window says things more clearly. Programs: what happens to a program without a rule comes first, then the rules
+  grouped by how far they let a program go, with the icon and the name of each application (Agenda, not fili-cal) and
+  where its file is. Refused: what waits for a decision comes first, apart from what a rule refuses, what was allowed since
+  and the programs that are gone; the sidebar counts only the first. Every answer says what it means where it is chosen.
+- New rule in two steps: the program (applications with their icons, arrow keys and Enter), then where it may connect.
+  Nothing is chosen in advance for a program without a rule (it was "Blocked"), and the sheet scrolls in a small window
+  instead of losing its buttons.
+- An application takes the name of its own launcher: Casier is no longer "Archiver", and a hidden link handler no longer
+  names a program. A file outside /usr and /opt never borrows the name of an application.
+
 ## 0.5.0 - 2026-12-27
 
 - Themes may bring ornaments ([decor] of the theme file, see the noel theme): snow, a frame and figures around the window, in the sidebar, on dialogs and buttons. A window that is already open takes them, and gives them back, when the theme changes. Nothing changes under a theme without them (fili-ui kit v0.43.1).

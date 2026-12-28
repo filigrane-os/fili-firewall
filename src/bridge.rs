@@ -141,7 +141,7 @@ pub mod qobject {
         #[qinvokable]
         fn run(self: Pin<&mut Douane>, tool: &QString, args: &QString);
         // What a new rule can be for: the applications of the launcher and the programs running now, as JSON
-        // [{key, name, detail, path, icon, running}]
+        // [{name, path, place, icon, app, running, command}]
         #[qinvokable]
         fn candidates(self: &Douane) -> QString;
         // The package that installed a program ("name-version"), "" when none
@@ -535,6 +535,15 @@ fn time_to_day(t: i64) -> String {
 /// Per program: refusals in 30 days, in the week, the last day, the days
 type Usage<'a> = (u64, u64, &'a str, Vec<(&'a str, u64)>);
 
+/// The path as shown: the home folder is `~`
+fn place(path: &str) -> String {
+    let home = std::env::var("HOME").unwrap_or_default();
+    match path.strip_prefix(home.as_str()) {
+        Some(rest) if home.len() > 1 && rest.starts_with('/') => format!("~{rest}"),
+        _ => path.to_string(),
+    }
+}
+
 /// Everything the window shows: (rules, mode, refusals, loaded)
 pub fn read_state(
     r: &rules::Rules,
@@ -569,6 +578,8 @@ pub fn read_state(
             serde_json::json!({
                 "program": p,
                 "name": apps::name_of(p, launchers),
+                "icon": apps::icon_of(p, launchers),
+                "place": place(p),
                 "allow": x.allow.name(),
                 "sites": x.sites,
                 "note": x.note,
@@ -586,10 +597,13 @@ pub fn read_state(
             serde_json::json!({
                 "program": p,
                 "name": apps::name_of(p, launchers),
+                "icon": apps::icon_of(p, launchers),
+                "place": place(p),
                 "count": count,
                 "week": w,
                 "last": last,
                 "days": days,
+                "found": p.starts_with('/') && Path::new(p).exists(),
                 "allow": all.get(*p).map_or("", |x| x.allow.name()),
             })
         })
@@ -759,7 +773,8 @@ impl qobject::Douane {
             }
             seen.push(p.clone());
             out.push(serde_json::json!({
-                "key": l.id, "name": l.name, "detail": p, "path": p, "icon": l.id, "running": running.contains(&p),
+                "name": apps::name_of(&p, &launchers), "path": p, "place": place(&p), "icon": apps::icon_of(&p, &launchers),
+                "app": true, "running": running.contains(&p),
             }));
         }
         for p in running {
@@ -768,7 +783,8 @@ impl qobject::Douane {
             }
             seen.push(p.clone());
             out.push(serde_json::json!({
-                "key": p, "name": apps::name_of(&p, &launchers), "detail": p, "path": p, "icon": "", "running": true,
+                "name": apps::name_of(&p, &launchers), "path": p, "place": place(&p), "icon": apps::icon_of(&p, &launchers),
+                "app": false, "running": true,
             }));
         }
         // The commands of PATH (curl, git…): offered once something is typed, after the rest
@@ -778,7 +794,7 @@ impl qobject::Douane {
             }
             seen.push(p.clone());
             out.push(serde_json::json!({
-                "key": p, "name": name, "detail": p, "path": p, "icon": "", "running": false, "command": true,
+                "name": name, "path": p, "place": place(&p), "icon": "", "app": false, "running": false, "command": true,
             }));
         }
         out.sort_by(|a, b| {
@@ -786,7 +802,7 @@ impl qobject::Douane {
             let n = |v: &serde_json::Value| {
                 (
                     v["command"].as_bool() == Some(true),
-                    v["icon"].as_str() == Some(""),
+                    v["app"].as_bool() != Some(true),
                     v["name"].as_str().unwrap_or("").to_lowercase(),
                 )
             };
@@ -878,6 +894,8 @@ mod tests {
         assert_eq!(rules_v[0]["last"], "2026-12-14");
         assert_eq!(refused_v[0]["program"], "/usr/bin/b", "the most recent first");
         assert_eq!(refused_v[0]["allow"], "");
+        assert_eq!(refused_v[0]["found"], false);
+        assert_eq!(refused_v[0]["place"], "/usr/bin/b");
         assert_eq!(refused_v[1]["count"], 7);
         assert_eq!(refused_v[1]["allow"], "none");
     }

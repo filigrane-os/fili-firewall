@@ -1,5 +1,5 @@
-// Outgoing > Programs: the rules, by name. A click shows the rule in the panel on the right (verdict, note, refusals);
-// without a rule a program goes where the mode lets it (in light mode, everywhere).
+// Outgoing > Programs: who may go where. First what happens to a program without a rule (the mode), then the rules, grouped
+// by how far they let a program go. A click shows the rule in the panel on the right (verdict, note, refusals).
 import QtQuick
 import Fili.Firewall
 import Fili.UI
@@ -7,41 +7,47 @@ import Fili.UI
 Item {
     id: page
     required property var win
-    readonly property var sorted: win.rules.slice().sort((a, b) => a.name.localeCompare(b.name))
+    readonly property var sorted: win.rules.slice().sort((a, b) => a.name.localeCompare(b.name) || a.place.localeCompare(b.place))
 
-    FiliEmptyState {
-        anchors.fill: parent
-        visible: page.sorted.length === 0
-        text: Fili.tr("No rule yet: every program may use the network. Add one with the + button or Ctrl+N.")
-    }
     Page {
         anchors.fill: parent
-        visible: page.sorted.length > 0
-        Column {
+        Banner {
             width: parent.width
-            spacing: FiliTheme.space1
-            Repeater {
-                model: page.sorted
-                RuleRow {
-                    required property var modelData
-                    width: parent.width
-                    win: page.win
-                    program: modelData.program
-                    name: modelData.name
-                    allow: modelData.allow
-                    found: modelData.found
-                    extra: page.win.refusedText(modelData.week, modelData.last)
-                    onChosen: page.win.select(modelData.program)
-                }
+            iconName: "shield"
+            warning: !page.win.engine.loaded
+            title: warning ? Fili.tr("Outgoing connections are not filtered") : Fili.tr("Programs without a rule")
+            text: warning ? Fili.tr("Douane is not running: the rules below are kept, but not applied.")
+                : page.win.mode === "strict" ? Fili.tr("Refused, then Douane asks you what to do.")
+                : page.win.mode === "medium" ? Fili.tr("Allowed everywhere; Douane tells you the first time. It asks first for a program you built or downloaded.")
+                : Fili.tr("Allowed everywhere; Douane never asks.")
+            action: warning ? "" : Fili.tr("Change…")
+            onTriggered: page.win.runAction("modes")
+        }
+        Repeater {
+            model: page.win.verdicts
+            ProgramGroup {
+                required property var modelData
+                win: page.win
+                title: modelData.label
+                iconName: modelData.icon
+                tint: modelData.value === "none" ? FiliTheme.danger : FiliTheme.textSecondary
+                rows: page.sorted.filter(r => r.allow === modelData.value)
             }
         }
-        Text {
+        Column {
             width: parent.width
-            wrapMode: Text.Wrap
-            text: Fili.tr("Programs without a rule: %1.").replace("%1", page.win.mode === "strict" ? Fili.tr("refused, then Douane asks (strict mode)") : page.win.mode === "medium" ? Fili.tr("everywhere, their first connection announced (medium mode)") : Fili.tr("everywhere, as Douane never asks in light mode"))
-            font.family: FiliTheme.font
-            font.pixelSize: FiliTheme.sizeSmall
-            color: FiliTheme.textSecondary
+            visible: page.sorted.length === 0
+            spacing: FiliTheme.space2
+            Heading { text: Fili.tr("No rule yet") }
+            Text {
+                width: parent.width
+                wrapMode: Text.Wrap
+                text: Fili.tr("A rule says where one program may connect, whatever happens to the others.")
+                font.family: FiliTheme.font
+                font.pixelSize: FiliTheme.size
+                color: FiliTheme.textSecondary
+            }
+            FiliButton { iconName: "plus"; label: Fili.tr("New rule…"); enabledState: !page.win.busy; onClicked: page.win.runAction("new-rule") }
         }
     }
 }

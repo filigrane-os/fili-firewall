@@ -23,13 +23,13 @@ Item {
     Page {
         anchors.fill: parent
         visible: page.available
-        Text {
+        maxWidth: 720
+        Banner {
             width: parent.width
-            wrapMode: Text.Wrap
-            text: !page.available ? "" : page.fw.enabled ? Fili.tr("Nothing may connect to this computer but what is allowed below.") : Fili.tr("Incoming connections are not filtered: turn the firewall on in Settings > Firewall.")
-            font.family: FiliTheme.font
-            font.pixelSize: FiliTheme.size
-            color: page.available && !page.fw.enabled ? FiliTheme.warning : FiliTheme.text
+            iconName: "shield"
+            warning: page.available && !page.fw.enabled
+            title: warning ? Fili.tr("Incoming connections are not filtered") : Fili.tr("Other devices cannot connect to this computer")
+            text: warning ? Fili.tr("Turn the firewall on in Settings > Firewall.") : Fili.tr("Except for what is allowed below.")
         }
         Column {
             width: parent.width
@@ -96,7 +96,7 @@ Item {
                     MouseArea { id: over; anchors.fill: parent; hoverEnabled: true }
                     Text {
                         id: number
-                        anchors { left: parent.left; leftMargin: FiliTheme.space2; verticalCenter: parent.verticalCenter }
+                        anchors { left: parent.left; verticalCenter: parent.verticalCenter }
                         width: 96
                         text: portRow.modelData.proto.toUpperCase() + " " + portRow.modelData.port
                         font.family: FiliTheme.mono
