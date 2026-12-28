@@ -33,6 +33,8 @@ ApplicationWindow {
     // ---- State ---------------------------------------------------------------------------------------------------
     readonly property var rules: JSON.parse(douane.rules || "[]")
     readonly property var refusals: JSON.parse(douane.refusals || "[]")
+    // Refused, still there and without a rule: what waits for the user
+    readonly property var undecided: refusals.filter(r => r.allow === "" && r.found)
     readonly property var incoming: JSON.parse(douane.incoming || "null")
     readonly property string mode: douane.mode || "light"
     readonly property bool busy: douane.busy
@@ -68,11 +70,12 @@ ApplicationWindow {
 
     // ---- Words -----------------------------------------------------------------------------------------------------
     readonly property var verdicts: [
-        { value: "all", label: Fili.tr("Internet and local network"), hue: "green", icon: "globe", text: Fili.tr("It may connect to any address, on the internet or on the local network.") },
-        { value: "sites", label: Fili.tr("Chosen sites only"), hue: "cyan", icon: "link", text: Fili.tr("Only the sites you list, each name whole (www.example.org is not example.org). A site sharing its addresses with others (a CDN) opens them too.") },
-        { value: "lan", label: Fili.tr("Local network only"), hue: "blue", icon: "router", text: Fili.tr("It may connect to this computer and to the devices of the local network (printer, NAS, phone), nothing beyond the router.") },
-        { value: "none", label: Fili.tr("Blocked"), hue: "red", icon: "circle-off", text: Fili.tr("It may not connect anywhere, not even to the local network.") }
+        { value: "all", label: Fili.tr("Internet and local network"), icon: "globe", text: Fili.tr("Any address, without limit.") },
+        { value: "sites", label: Fili.tr("Chosen sites only"), icon: "link", text: Fili.tr("The names you list, nothing else.") },
+        { value: "lan", label: Fili.tr("Local network only"), icon: "router", text: Fili.tr("This computer, the printer, the NAS, the phone; not the internet.") },
+        { value: "none", label: Fili.tr("Blocked"), icon: "circle-off", text: Fili.tr("No connection at all, not even to the local network.") }
     ]
+    readonly property string sitesNote: Fili.tr("Each name is taken whole: www.example.org is not example.org. Sites that share their addresses (a CDN) are opened together.")
     function verdict(v) { return verdicts.find(x => x.value === v) || null; }
     readonly property var modes: [
         { value: "light", label: Fili.tr("Light mode"), text: Fili.tr("Douane never asks. A program without a rule goes everywhere; only your rules refuse.") },
@@ -89,6 +92,16 @@ ApplicationWindow {
     function day(d) {
         const p = (d || "").split("-");
         return p.length === 3 ? new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2])).toLocaleDateString(Qt.locale(), Locale.ShortFormat) : d;
+    }
+
+    // "Today", "Yesterday", else the date in figures
+    function dayWords(d) {
+        const p = (d || "").split("-");
+        if (p.length !== 3)
+            return d || "";
+        const then = new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2])), now = new Date();
+        const ago = Math.round((new Date(now.getFullYear(), now.getMonth(), now.getDate()) - then) / 86400000);
+        return ago === 0 ? Fili.tr("Today") : ago === 1 ? Fili.tr("Yesterday") : day(d);
     }
 
     // ---- Changes ---------------------------------------------------------------------------------------------------
@@ -421,7 +434,7 @@ ApplicationWindow {
                 width: parent.width
                 title: Fili.tr("Outgoing")
                 PageRow { pageId: "programs"; count: win.rules.length > 0 ? String(win.rules.length) : "" }
-                PageRow { pageId: "refused"; count: win.refusals.length > 0 ? String(win.refusals.length) : "" }
+                PageRow { pageId: "refused"; count: win.undecided.length > 0 ? String(win.undecided.length) : "" }
             }
             FiliSidebarSection {
                 width: parent.width
