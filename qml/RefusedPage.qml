@@ -1,6 +1,6 @@
 // Outgoing > Refused: the programs refused in the last 30 days, by what is left to do about them: those without a rule first
-// (a refused application looks broken: this is where one finds out why and gives it back the network), then those a rule
-// refuses. What needs nothing any more (allowed since, or a file that is gone) is folded.
+// (a refused application looks broken: this is where one finds out why and gives it back the network), then the
+// interpreters (the decision is about what started them), then those a rule refuses. What needs nothing any more (allowed since, or a file that is gone) is folded.
 import QtQuick
 import Fili.Firewall
 import Fili.UI
@@ -26,6 +26,14 @@ Item {
             iconName: "bell"
             tint: FiliTheme.warning
             rows: page.win.undecided
+        }
+        ProgramGroup {
+            win: page.win
+            counts: true
+            title: Fili.tr("Interpreters")
+            text: Fili.tr("They run the scripts of other programs, under the rule of the application that started them. Choose one to see which.")
+            iconName: "terminal"
+            rows: page.all.filter(r => r.allow === "" && r.found && r.interpreter)
         }
         ProgramGroup {
             win: page.win

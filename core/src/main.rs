@@ -134,7 +134,7 @@ fn program(what: &str, launchers: &[apps::Launcher]) -> Result<String, String> {
     let path = apps::resolve(what, launchers).ok_or_else(|| tr("no program found for {}", &[what]))?;
     let path = path.to_string_lossy().into_owned();
     rules::check_path(&path)?;
-    if rules::is_interpreter(&path) {
+    if !rules::takes_rule(&path) {
         return Err(tr("{} runs scripts for other programs: give the rule to the application that starts it", &[&path]));
     }
     Ok(path)
@@ -201,6 +201,9 @@ fn rule_verb(args: &[String]) -> Result<(), String> {
                 origin: "written".into(),
                 date: watch::today(),
             };
+            if rules::is_interpreter(&path) {
+                eprintln!("{}", tr("{} runs scripts: every one of them gets this rule, whatever starts it", &[&path]));
+            }
             r.apps.insert(path.clone(), rule);
             rules::parse(&rules::write(&r))?; // a note the file could not hold is refused here
             save(&r)?;
@@ -319,13 +322,17 @@ fn refusals_verb(args: &[String]) -> Result<(), String> {
     list.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
     let launchers = apps::launchers();
     if json {
+        // `started_by`: for an interpreter, the applications that started it, the most refused first (30 days)
+        let started = watch::read_started(&watch::started_path());
         let items: Vec<String> = list
             .iter()
             .map(|(p, n)| {
+                let by: Vec<String> = watch::started_by(&started, p).iter().map(|(b, _)| json_string(b)).collect();
                 format!(
-                    "{{\"program\":{},\"name\":{},\"count\":{n}}}",
+                    "{{\"program\":{},\"name\":{},\"count\":{n},\"started_by\":[{}]}}",
                     json_string(p),
-                    json_string(&apps::name_of(p, &launchers))
+                    json_string(&apps::name_of(p, &launchers)),
+                    by.join(",")
                 )
             })
             .collect();

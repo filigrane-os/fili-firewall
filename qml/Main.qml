@@ -34,7 +34,7 @@ ApplicationWindow {
     readonly property var rules: JSON.parse(douane.rules || "[]")
     readonly property var refusals: JSON.parse(douane.refusals || "[]")
     // Refused, still there and without a rule: what waits for the user
-    readonly property var undecided: refusals.filter(r => r.allow === "" && r.found)
+    readonly property var undecided: refusals.filter(r => r.allow === "" && r.found && !r.interpreter)
     readonly property var incoming: JSON.parse(douane.incoming || "null")
     readonly property string mode: douane.mode || "light"
     readonly property bool busy: douane.busy
@@ -166,6 +166,8 @@ ApplicationWindow {
         else
             addSheet.openFor(selectedProgram !== "" && !selectedRule ? selectedProgram : "");
     }
+    // The sheet for this very program (what started an interpreter)
+    function ruleFor(program) { addSheet.openFor(program); }
     function closePort(p) {
         confirmThen(Fili.tr("Close port %1?").replace("%1", p.proto.toUpperCase() + " " + p.port),
             p.name !== "" ? Fili.tr("Opened for %1: it will no longer receive connections.").replace("%1", p.name) : Fili.tr("Nothing will be able to connect to it any more."),

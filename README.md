@@ -94,8 +94,10 @@ Plan and design: `docs/plan-fili-firewall.md` in the Filigrane repository.
 ## Limits
 
 - Rules are by program, not by site (yet): a browser is all or nothing.
-- A program without a rule of its own run by an interpreter (`python3 script.py`) takes the interpreter's place: give the
-  rule to the application that starts it.
+- Rules do not know scripts: one run by an interpreter (`python3 script.py`) follows the rule of the application that
+  started it, which the details of the interpreter name (Refused > Interpreters). An interpreter the user installed (the
+  ruby of a version manager) may have a rule of its own, for scripts detached from any application: every script it runs
+  then gets it. The shells and the interpreters of the system never do.
 - Without the password, any program running as you can allow itself (`fili-firewall-engine rule add … all`), as it could
   edit your files. Douane is there to see and stop what your programs send (leaks, trackers, a tool that talks too much),
   not to hold back malware that already runs on your account, nor root. If you want that line, turn on `password ask`:

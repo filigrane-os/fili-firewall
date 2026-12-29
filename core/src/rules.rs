@@ -394,28 +394,29 @@ pub fn widening(old: &Rules, new: &Rules) -> Option<String> {
     None
 }
 
-// Interpreters never get a rule of their own: a script inherits the rule of the application that runs it
+fn base_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path).trim_end_matches(|c: char| c.is_ascii_digit() || c == '.')
+}
+
+// The shells, and `env`: they start everything, a rule for one would be a rule for the whole session
+fn is_shell(path: &str) -> bool {
+    matches!(base_name(path), "sh" | "bash" | "dash" | "zsh" | "fish" | "ksh" | "env")
+}
+
+// The programs that run the scripts of others: a script inherits the rule of the application that runs it, and a question
+// is about that application, never about the interpreter
 pub fn is_interpreter(path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or(path);
-    let base = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
-    matches!(
-        base,
-        "python"
-            | "sh"
-            | "bash"
-            | "dash"
-            | "zsh"
-            | "fish"
-            | "ksh"
-            | "perl"
-            | "node"
-            | "ruby"
-            | "lua"
-            | "luajit"
-            | "php"
-            | "tclsh"
-            | "env"
-    )
+    is_shell(path) || matches!(base_name(path), "python" | "perl" | "node" | "ruby" | "lua" | "luajit" | "php" | "tclsh")
+}
+
+// Whether a program may have a rule of its own. Of the interpreters, only a language the user installed (the ruby of a
+// version manager), for what it runs detached from any application. Never a shell, nor the interpreters of the system, that
+// its own tools share: links are followed, as the kernel knows the file and not its name (the python of a virtual
+// environment is /usr/bin/python3)
+pub fn takes_rule(path: &str) -> bool {
+    let real = std::fs::canonicalize(path).map_or_else(|_| path.to_string(), |p| p.to_string_lossy().into_owned());
+    let system = |p: &str| ["/usr/", "/bin/", "/sbin/"].iter().any(|d| p.starts_with(d));
+    [path, real.as_str()].iter().all(|p| !(is_shell(p) || is_interpreter(p) && system(&real)))
 }
 
 #[cfg(test)]
@@ -503,6 +504,27 @@ origin = "asked"
         let mut strict = old.clone();
         strict.mode = Mode::Strict;
         assert_eq!(widening(&old, &strict), None);
+    }
+
+    #[test]
+    fn only_the_languages_of_the_user_take_a_rule() {
+        for p in ["/home/u/.local/share/mise/installs/ruby/4.0.10/bin/ruby", "/home/u/.local/opt/tool/node", "/usr/bin/curl"] {
+            assert!(takes_rule(p), "{p}");
+        }
+        for p in ["/usr/bin/python3", "/usr/bin/ruby", "/bin/sh", "/usr/bin/env", "/home/u/bin/bash", "/home/u/bin/zsh"] {
+            assert!(!takes_rule(p), "{p}");
+        }
+        // A link in the home to a program of the system is that program
+        let dir = std::env::temp_dir().join(format!("douane-takes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["python", "tool"] {
+            let link = dir.join(name);
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink("/bin/sh", &link).unwrap();
+            // /bin/sh leads to a shell whatever its name (dash, bash)
+            assert!(!takes_rule(&link.to_string_lossy()), "{name}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

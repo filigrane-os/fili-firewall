@@ -30,12 +30,19 @@ Rectangle {
     // A name without a file (a process that ended too soon): no rule can be written for it
     readonly property bool identified: program.startsWith("/")
     readonly property bool interpreter: program !== "" && win.engine.isInterpreter(program)
+    // An interpreter the user installed may have a rule of its own, once asked for: it is not the usual answer
+    readonly property bool takesRule: program !== "" && win.engine.takesRule(program)
+    property bool ownRule: false
+    readonly property bool choosing: identified && (!interpreter || takesRule && (ownRule || rule !== null))
+    // The applications that started an interpreter: [{program, name, icon, place, count, found, allow}]
+    readonly property var startedBy: interpreter && refused ? refused.startedBy : []
     readonly property bool lia: Fili.liaAvailable()
     color: FiliTheme.background
     Rectangle { width: FiliTheme.borderWidth; height: parent.height; color: FiliTheme.divider }
     onProgramChanged: {
         pkg = program !== "" ? panel.win.engine.packageOf(program) : "";
         choosingSites = false;
+        ownRule = false;
         note.text = rule ? rule.note : "";
     }
     onRuleChanged: if (!note.hasFocus) note.text = rule ? rule.note : ""
@@ -61,6 +68,8 @@ Rectangle {
 
     FiliIconButton {
         id: closer
+        // Above the scrolled content, that would take its clicks
+        z: 1
         anchors { top: parent.top; topMargin: FiliTheme.space2; right: parent.right; rightMargin: FiliTheme.space2 }
         name: "x"
         tip: Fili.tr("Close the details")
@@ -141,21 +150,52 @@ Rectangle {
                 color: FiliTheme.warning
             }
 
-            // ---- Where it may go ----
-            FiliPanelSection { width: parent.width; text: Fili.tr("May connect to"); visible: panel.identified }
+            // ---- An interpreter: what started it, whose rule counts ----
+            FiliPanelSection { width: parent.width; text: Fili.tr("Started by"); visible: panel.identified && panel.interpreter }
             Text {
                 width: parent.width
                 wrapMode: Text.Wrap
-                visible: panel.interpreter
-                text: Fili.tr("This program runs scripts for other programs: a rule here would apply to all of them. Give the rule to the application that starts it.")
+                visible: panel.identified && panel.interpreter
+                text: panel.startedBy.length > 0 ? Fili.tr("A script follows the rule of the application that started it. Give the rule to that application:")
+                    : Fili.tr("A script follows the rule of the application that started it. Douane has not seen which one: it is noted at the next refusal.")
                 font.family: FiliTheme.font
                 font.pixelSize: FiliTheme.size
-                color: FiliTheme.warning
+                color: FiliTheme.text
+            }
+            Repeater {
+                model: panel.startedBy
+                StarterRow {
+                    required property var modelData
+                    width: column.width
+                    win: panel.win
+                    entry: modelData
+                }
+            }
+
+            // ---- Where it may go ----
+            FiliPanelSection { width: parent.width; text: Fili.tr("May connect to"); visible: panel.identified && (!panel.interpreter || panel.takesRule) }
+            Text {
+                width: parent.width
+                wrapMode: Text.Wrap
+                visible: panel.interpreter && panel.takesRule
+                text: panel.choosing ? Fili.tr("Every script it runs gets this rule, whatever starts it.")
+                    : Fili.tr("For scripts that run on their own, detached from any application, it can have a rule itself. Every script it runs would then get it.")
+                font.family: FiliTheme.font
+                font.pixelSize: FiliTheme.sizeSmall
+                color: panel.choosing ? FiliTheme.warning : FiliTheme.textSecondary
+            }
+            FiliButton {
+                visible: panel.interpreter && panel.takesRule && !panel.choosing
+                label: Fili.tr("Give It a Rule Anyway…")
+                onClicked: {
+                    panel.ownRule = true;
+                    choices.focusChosen();
+                }
             }
             Text {
                 width: parent.width
                 wrapMode: Text.Wrap
-                visible: panel.identified && !panel.interpreter && panel.rule === null
+                visible: panel.choosing && panel.rule === null
                 text: Fili.tr("No rule yet. Choose one:")
                 font.family: FiliTheme.font
                 font.pixelSize: FiliTheme.size
@@ -164,7 +204,7 @@ Rectangle {
             VerdictChoices {
                 id: choices
                 width: parent.width
-                visible: panel.identified && !panel.interpreter
+                visible: panel.choosing
                 win: panel.win
                 value: panel.choosingSites ? "sites" : panel.rule ? panel.rule.allow : ""
                 enabledState: !panel.win.busy
