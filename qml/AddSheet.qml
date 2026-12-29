@@ -1,7 +1,8 @@
 // New rule, in two steps of one sheet: which program (an application of the launcher, a program running now, a command of
 // PATH, or a path pasted in the same field), then where it may connect and why. The program chosen takes the place of the
 // list, with "Change…" to come back to it. The sheet opens on the second step from the Refused list and from a notification
-// (`--add PATH`). Interpreters (python, sh…) are not offered: a rule for them would be a rule for every script.
+// (`--add PATH`). Interpreters (python, sh…) are not offered: a rule for them would be a
+// rule for every script. The path of one the user installed is taken, with a warning.
 import QtQuick
 import QtQuick.Window
 import Fili.Firewall
@@ -40,6 +41,8 @@ FiliDialog {
         search.focusField();
     }
     readonly property bool interpreter: program !== "" && win.engine.isInterpreter(program)
+    // A shell or an interpreter of the system: never a rule
+    readonly property bool barred: program !== "" && !win.engine.takesRule(program)
     readonly property var rule: win.rules.find(r => r.program === program && r.origin !== "package") || null
     // With the setting "Ask for the administrator password to allow a program", Douane asks when the change lets the program
     // go further than before (as `rules::widening`): its rule now is the user's, else the one its application declares,
@@ -56,7 +59,7 @@ FiliDialog {
     cardWidth: 480
     confirmLabel: rule ? Fili.tr("Change the Rule") : Fili.tr("Add the Rule")
     cancelLabel: Fili.tr("Cancel")
-    confirmEnabled: !picking && program !== "" && !interpreter && !win.busy && allow !== "" && (allow !== "sites" || sites.length > 0)
+    confirmEnabled: !picking && program !== "" && !barred && !win.busy && allow !== "" && (allow !== "sites" || sites.length > 0)
     // The names typed for "Chosen sites only", separated by spaces or commas; one that is not a host name keeps the sheet open
     readonly property var typedSites: sitesField.text.split(/[\s,]+/).filter(s => s !== "")
     readonly property var sites: typedSites.every(s => win.siteName(s) !== "") ? typedSites.map(s => win.siteName(s)) : []
@@ -257,7 +260,7 @@ FiliDialog {
                 width: parent.width
                 wrapMode: Text.Wrap
                 visible: !sheet.picking && sheet.interpreter
-                text: Fili.tr("This program runs scripts for other programs: give the rule to the application that starts it.")
+                text: sheet.barred ? Fili.tr("This program runs scripts for other programs: give the rule to the application that starts it.") : Fili.tr("Every script it runs gets this rule, whatever starts it.")
                 font.family: FiliTheme.font
                 font.pixelSize: FiliTheme.size
                 color: FiliTheme.warning
@@ -267,7 +270,7 @@ FiliDialog {
             Column {
                 width: parent.width
                 spacing: FiliTheme.space2
-                visible: !sheet.picking && !sheet.interpreter
+                visible: !sheet.picking && !sheet.barred
                 Heading { text: Fili.tr("Where may it connect?") }
                 VerdictChoices {
                     id: verdicts
@@ -317,7 +320,7 @@ FiliDialog {
             Column {
                 width: parent.width
                 spacing: FiliTheme.space2
-                visible: !sheet.picking && !sheet.interpreter
+                visible: !sheet.picking && !sheet.barred
                 Heading { text: Fili.tr("Note (optional)") }
                 FiliTextField {
                     id: note

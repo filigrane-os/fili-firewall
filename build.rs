@@ -22,6 +22,7 @@ fn main() {
                 "qml/RefusedPage.qml",
                 "qml/PortsPage.qml",
                 "qml/ProgramRow.qml",
+                "qml/StarterRow.qml",
                 "qml/ProgramGroup.qml",
                 "qml/AppIcon.qml",
                 "qml/Banner.qml",

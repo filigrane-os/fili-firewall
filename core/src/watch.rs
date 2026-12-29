@@ -57,10 +57,15 @@ pub fn read_counts(path: &Path) -> Counts {
     c
 }
 
-fn write_counts(path: &Path, c: &Counts) -> io::Result<()> {
+// The first of the last 30 days with refusals ("" when there are fewer)
+fn oldest_kept(c: &Counts) -> &str {
     let mut days: Vec<&String> = c.keys().map(|(d, _)| d).collect();
     days.dedup();
-    let keep = days.iter().rev().nth(29).map_or("", |d| d.as_str());
+    days.iter().rev().nth(29).map_or("", |d| d.as_str())
+}
+
+fn write_counts(path: &Path, c: &Counts) -> io::Result<()> {
+    let keep = oldest_kept(c);
     let text = c.iter().filter(|((d, _), _)| d.as_str() >= keep).fold(String::new(), |mut text, ((d, p), n)| {
         let _ = writeln!(text, "{d}\t{p}\t{n}");
         text
@@ -69,6 +74,54 @@ fn write_counts(path: &Path, c: &Counts) -> io::Result<()> {
     let tmp = path.with_extension("tmp");
     fs::write(&tmp, text)?;
     fs::rename(tmp, path)
+}
+
+// ---- what started the interpreters: "day<TAB>interpreter<TAB>application<TAB>count", as long as the counts ----
+
+// An interpreter refused says nothing by itself: the rule to give is the one of the application that started it
+pub type Started = BTreeMap<(String, String, String), u64>;
+
+pub fn started_path() -> PathBuf {
+    state_dir().join("started.tsv")
+}
+
+pub fn read_started(path: &Path) -> Started {
+    let mut s = Started::new();
+    for line in fs::read_to_string(path).unwrap_or_default().lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        if let [day, prog, by, n] = f[..]
+            && let Ok(n) = n.parse()
+        {
+            s.insert((day.to_string(), prog.to_string(), by.to_string()), n);
+        }
+    }
+    s
+}
+
+// The days the counts no longer keep are dropped
+fn write_started(path: &Path, s: &Started, counts: &Counts) -> io::Result<()> {
+    let first = oldest_kept(counts);
+    let text = s.iter().filter(|((d, _, _), _)| d.as_str() >= first).fold(String::new(), |mut text, ((d, p, by), n)| {
+        let _ = writeln!(text, "{d}\t{p}\t{by}\t{n}");
+        text
+    });
+    fs::create_dir_all(path.parent().unwrap())?;
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, text)?;
+    fs::rename(tmp, path)
+}
+
+// The applications that started an interpreter, the most refused first
+pub fn started_by<'a>(s: &'a Started, program: &str) -> Vec<(&'a str, u64)> {
+    let mut per: BTreeMap<&str, u64> = BTreeMap::new();
+    for ((_, p, by), n) in s {
+        if p == program {
+            *per.entry(by).or_insert(0) += n;
+        }
+    }
+    let mut out: Vec<_> = per.into_iter().collect();
+    out.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    out
 }
 
 // ---- the ring buffer, read as the kernel lays it out: a consumer page, then a producer page and the data twice ----
@@ -515,7 +568,35 @@ fn json_string(s: &str) -> String {
     o
 }
 
+// Who an event is about: the program, and the one its question is about (program_to_ask)
+#[derive(Clone, Debug, PartialEq)]
+struct Origin {
+    path: String,
+    asked: Option<String>,
+}
+
+// The processes already identified, with the file the kernel saw. A burst of refusals outlives the process that made it
+// (`bundle update` gives up within a moment): what its first event told holds for the next ones
+type Known = HashMap<u32, (u32, u64, Origin)>;
+const MAX_KNOWN: usize = 256;
+
+fn origin(known: &mut Known, e: &progs::Event) -> Origin {
+    let now = Origin { path: program_of(e), asked: program_to_ask(e) };
+    if exe_of(e.pid).is_some() {
+        if known.len() >= MAX_KNOWN {
+            known.clear();
+        }
+        known.insert(e.pid, (e.dev, e.ino, now.clone()));
+        return now;
+    }
+    match known.get(&e.pid) {
+        Some((dev, ino, before)) if (*dev, *ino) == (e.dev, e.ino) => before.clone(),
+        _ => now,
+    }
+}
+
 struct Notifier {
+    known: Known,
     last: HashMap<String, Instant>,
     last_to: HashMap<(String, Option<IpAddr>), Instant>,
     told: HashMap<u32, Instant>, // processes told in their terminal
@@ -530,11 +611,15 @@ fn announced_path() -> PathBuf {
 }
 
 impl Notifier {
-    fn handle(&mut self, e: &progs::Event, counts: &mut Counts) {
-        if e.verdict == progs::ALL {
-            self.announce(e);
-        } else {
-            self.refused(e, counts);
+    // A batch of the ring buffer. Every process is identified first: handling an event takes long enough for the next to end
+    fn handle(&mut self, events: &[progs::Event], counts: &mut Counts, started: &mut Started) {
+        let who: Vec<Option<Origin>> =
+            events.iter().map(|e| (e.verdict != progs::ALL).then(|| origin(&mut self.known, e))).collect();
+        for (e, who) in events.iter().zip(who) {
+            match who {
+                None => self.announce(e),
+                Some(who) => self.refused(e, who, counts, started),
+            }
         }
     }
 
@@ -567,14 +652,19 @@ impl Notifier {
         ask(q, &path, &name, &self.answers, false);
     }
 
-    fn refused(&mut self, e: &progs::Event, counts: &mut Counts) {
-        let path = program_of(e);
+    fn refused(&mut self, e: &progs::Event, who: Origin, counts: &mut Counts, started: &mut Started) {
+        let Origin { path, asked: by } = who;
         *counts.entry((today(), path.clone())).or_insert(0) += 1;
+        if rules::is_interpreter(&path)
+            && let Some(by) = &by
+        {
+            *started.entry((today(), path.clone(), by.clone())).or_insert(0) += 1;
+        }
         let data =
             format!("{{\"program\":{},\"pid\":{},\"family\":{},\"port\":{}}}", json_string(&path), e.pid, e.family, e.port());
         spawn("fili-event", &["emit", "firewall.refused", &data]);
         // Strict, no rule: the program to ask; refused once and still running, or its question closed a moment ago: silent
-        let asked = if e.unruled == progs::UNRULED { program_to_ask(e) } else { None };
+        let asked = by.filter(|_| e.unruled == progs::UNRULED);
         let mut due = false;
         if let Some(asked) = &asked
             && let Ok(mut a) = self.answers.lock()
@@ -777,6 +867,7 @@ pub fn run() -> io::Result<()> {
     let mut watched = watch_folders(ino, &root_rules());
     let announced = fs::read_to_string(announced_path()).unwrap_or_default().lines().map(String::from).collect();
     let mut notifier = Notifier {
+        known: Known::new(),
         last: HashMap::new(),
         last_to: HashMap::new(),
         told: HashMap::new(),
@@ -843,8 +934,13 @@ pub fn run() -> io::Result<()> {
                 let refused = ring.drain();
                 if !refused.is_empty() {
                     let mut counts = read_counts(&counts_path);
-                    for e in &refused {
-                        notifier.handle(e, &mut counts);
+                    let mut started = read_started(&started_path());
+                    let before = started.clone();
+                    notifier.handle(&refused, &mut counts, &mut started);
+                    // Before the counts: the window reads both again when either changes, and counts without what started
+                    // them would show for a moment
+                    if started != before {
+                        let _ = write_started(&started_path(), &started, &counts);
                     }
                     let _ = write_counts(&counts_path, &counts);
                 }
@@ -1005,6 +1101,38 @@ mod tests {
         assert_eq!(program_of(&e), sh.to_string_lossy());
         e.ino += 1;
         assert_eq!(program_of(&e), "sh");
+    }
+
+    // The refusals of a process that ended since its first one are still its own, and never those of another file
+    #[test]
+    fn a_process_that_ended_is_still_known() {
+        let mut known = Known::new();
+        let before = Origin { path: "/home/u/ruby/bin/ruby".into(), asked: Some("/usr/bin/make".into()) };
+        known.insert(u32::MAX, (7, 42, before.clone()));
+        let mut e = progs::Event { pid: u32::MAX, dev: 7, ino: 42, ..Default::default() };
+        e.comm[..4].copy_from_slice(b"ruby");
+        assert_eq!(origin(&mut known, &e), before);
+        e.ino = 43;
+        assert_ne!(origin(&mut known, &e), before);
+    }
+
+    #[test]
+    fn what_started_an_interpreter_is_kept_with_the_counts() {
+        let dir = env::temp_dir().join(format!("fili-firewall-started-{}", std::process::id()));
+        let path = dir.join("started.tsv");
+        let (mut c, mut s) = (Counts::new(), Started::new());
+        for d in 1..=40 {
+            let day = format!("2026-11-{d:02}");
+            c.insert((day.clone(), "/r/ruby".into()), 3);
+            s.insert((day.clone(), "/r/ruby".into(), "/usr/bin/make".into()), 1);
+            s.insert((day, "/r/ruby".into(), "/usr/bin/foot".into()), 2);
+        }
+        write_started(&path, &s, &c).unwrap();
+        let back = read_started(&path);
+        assert_eq!(back.keys().next().unwrap().0, "2026-11-11");
+        assert_eq!(started_by(&back, "/r/ruby"), [("/usr/bin/foot", 60), ("/usr/bin/make", 30)]);
+        assert!(started_by(&back, "/r/node").is_empty());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

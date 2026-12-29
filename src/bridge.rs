@@ -151,6 +151,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "isInterpreter"]
         fn is_interpreter(self: &Douane, path: &QString) -> bool;
+        // Not a shell, nor an interpreter of the system
+        #[qinvokable]
+        #[cxx_name = "takesRule"]
+        fn takes_rule(self: &Douane, path: &QString) -> bool;
         // "Ask Lia's opinion…" on a program: hands Lia what Douane knows of it (core opinion.rs), in a session scoped to
         // Douane (`fili-ai here TEXT`); offered only where the assistant is installed (Fili.liaAvailable)
         #[qinvokable]
@@ -548,6 +552,7 @@ fn place(path: &str) -> String {
 pub fn read_state(
     r: &rules::Rules,
     counts: &watch::Counts,
+    started: &watch::Started,
     today: &str,
     launchers: &[apps::Launcher],
 ) -> (String, String, String) {
@@ -594,7 +599,24 @@ pub fn read_state(
     let mut refused: Vec<serde_json::Value> = per
         .iter()
         .map(|(p, (count, w, last, days))| {
+            // What started an interpreter: the rule to give is theirs
+            let by: Vec<serde_json::Value> = watch::started_by(started, p)
+                .iter()
+                .map(|(b, n)| {
+                    serde_json::json!({
+                        "program": b,
+                        "name": apps::name_of(b, launchers),
+                        "icon": apps::icon_of(b, launchers),
+                        "place": place(b),
+                        "count": n,
+                        "found": Path::new(b).exists(),
+                        "allow": all.get(*b).map_or("", |x| x.allow.name()),
+                    })
+                })
+                .collect();
             serde_json::json!({
+                "interpreter": rules::is_interpreter(p),
+                "startedBy": by,
                 "program": p,
                 "name": apps::name_of(p, launchers),
                 "icon": apps::icon_of(p, launchers),
@@ -697,7 +719,8 @@ impl qobject::Douane {
             let launchers = apps::launchers();
             let r = current_rules();
             let counts = watch::read_counts(&watch::state_dir().join("refusals.tsv"));
-            let (rules_json, mode, refusals) = read_state(&r, &counts, &watch::today(), &launchers);
+            let (rules_json, mode, refusals) =
+                read_state(&r, &counts, &watch::read_started(&watch::started_path()), &watch::today(), &launchers);
             let incoming = match incoming_bin() {
                 Some(bin) => {
                     let out = Command::new(&bin).arg("list").stdin(Stdio::null()).stderr(Stdio::null()).output();
@@ -821,6 +844,10 @@ impl qobject::Douane {
         rules::is_interpreter(&path.to_string())
     }
 
+    pub fn takes_rule(&self, path: &QString) -> bool {
+        rules::takes_rule(&path.to_string())
+    }
+
     pub fn ask_opinion(&self, path: &QString) {
         let path = path.to_string();
         if path.is_empty() || !opinion::available() {
@@ -886,7 +913,10 @@ mod tests {
         c.insert(("2026-12-01".into(), "/usr/bin/a".into()), 5);
         c.insert(("2026-12-14".into(), "/usr/bin/a".into()), 2);
         c.insert(("2026-12-15".into(), "/usr/bin/b".into()), 1);
-        let (rules_json, mode, refused) = read_state(&r, &c, "2026-12-15", &[]);
+        c.insert(("2026-12-13".into(), "/home/u/ruby".into()), 4);
+        let mut s = watch::Started::new();
+        s.insert(("2026-12-13".into(), "/home/u/ruby".into(), "/usr/bin/a".into()), 4);
+        let (rules_json, mode, refused) = read_state(&r, &c, &s, "2026-12-15", &[]);
         let rules_v: serde_json::Value = serde_json::from_str(&rules_json).unwrap();
         let refused_v: serde_json::Value = serde_json::from_str(&refused).unwrap();
         assert_eq!(mode, "light");
@@ -898,6 +928,10 @@ mod tests {
         assert_eq!(refused_v[0]["place"], "/usr/bin/b");
         assert_eq!(refused_v[1]["count"], 7);
         assert_eq!(refused_v[1]["allow"], "none");
+        assert_eq!(refused_v[1]["interpreter"], false);
+        assert_eq!(refused_v[2]["interpreter"], true);
+        assert_eq!(refused_v[2]["startedBy"][0]["program"], "/usr/bin/a");
+        assert_eq!(refused_v[2]["startedBy"][0]["allow"], "none");
     }
     #[test]
     fn commands_come_from_path_first_folder_first() {
