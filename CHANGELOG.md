@@ -1,15 +1,5 @@
 # Changelog
 
-## Unreleased
-
-- Interpreters (ruby, python, node…) have a section of their own on the Refused page, no longer under "To decide": a script
-  follows the rule of the application that started it. Their details name that application, noted at each refusal
-  (`started.tsv`, 30 days; `started_by` in `refusals --json`), and a click gives it a rule or shows the one it has.
-- An interpreter the user installed (the ruby of mise) can have a rule of its own, with a warning, for scripts detached from
-  any application. The shells, `env` and the interpreters of the system still cannot, whatever link leads to them.
-- The refusals of a process that ended at once keep its path: they were counted under its bare name, without a file.
-- The cross of the details closes them: the scrolled content above it took the click.
-
 ## 0.6.0 - 2026-12-28
 
 - The window says things more clearly. Programs: what happens to a program without a rule comes first, then the rules
