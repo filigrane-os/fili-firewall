@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.1 - 2027-01-01
+
+- Menus: one taller than the window scrolls, a submenu without room beside its menu takes its place with a row to go back,
+  and the arrow keys skip separators and unavailable entries in submenus too (fili-ui kit v0.46.0).
+
 ## 0.7.0 - 2026-12-29
 
 - Interpreters (ruby, python, node…) have a section of their own on the Refused page, no longer under "To decide": a script

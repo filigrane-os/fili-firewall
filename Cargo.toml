@@ -5,7 +5,7 @@ members = [".", "core"]
 
 [package]
 name = "fili-firewall"
-version = "0.7.0"
+version = "0.7.1"
 edition = "2024"
 description = "Douane (fili-firewall): what each program may send to the network"
 license = "GPL-3.0-or-later"
@@ -20,7 +20,7 @@ fili-firewall-core = { path = "core" }
 cxx = "1.0.205"
 cxx-qt = "0.10.0"
 cxx-qt-lib = { version = "0.10.0", features = ["qt_gui", "qt_qml"] }
-fili-ui = { git = "https://github.com/filigrane-os/fili-ui", tag = "v0.43.1" }
+fili-ui = { git = "https://github.com/filigrane-os/fili-ui", tag = "v0.46.0" }
 env_logger = { version = "0.11", default-features = false }
 libc = "0.2.191"
 log = "0.4"
