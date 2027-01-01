@@ -1,5 +1,6 @@
-// The rule of the chosen program, beside the list: its name, path and package; where it may go (a choice applies at once:
-// refusing more needs no password, allowing more asks for it), why (the note), where the rule comes from, its refusals
+// The rule of the chosen program, beside the list: its name, path and package, "Ask Lia's Opinion…" (where the assistant
+// is installed); where it may go (a choice applies at once,
+// without a password unless the setting asks for it when allowing more), why (the note), where the rule comes from, its refusals
 // of the last two weeks, and Delete. A program without a rule (from the Refused list) gets one by choosing a verdict.
 import QtQuick
 import Fili.Firewall
@@ -25,16 +26,27 @@ Rectangle {
         siteField.text = "";
         choosingSites = false;
     }
+    readonly property var entry: rule || refused
+    // A name without a file (a process that ended too soon): no rule can be written for it
+    readonly property bool identified: program.startsWith("/")
     readonly property bool interpreter: program !== "" && win.engine.isInterpreter(program)
+    // An interpreter the user installed may have a rule of its own, once asked for: it is not the usual answer
+    readonly property bool takesRule: program !== "" && win.engine.takesRule(program)
+    property bool ownRule: false
+    readonly property bool choosing: identified && (!interpreter || takesRule && (ownRule || rule !== null))
+    // The applications that started an interpreter: [{program, name, icon, place, count, found, allow}]
+    readonly property var startedBy: interpreter && refused ? refused.startedBy : []
+    readonly property bool lia: Fili.liaAvailable()
     color: FiliTheme.background
     Rectangle { width: FiliTheme.borderWidth; height: parent.height; color: FiliTheme.divider }
     onProgramChanged: {
         pkg = program !== "" ? panel.win.engine.packageOf(program) : "";
         choosingSites = false;
+        ownRule = false;
         note.text = rule ? rule.note : "";
     }
     onRuleChanged: if (!note.hasFocus) note.text = rule ? rule.note : ""
-    function focusVerdict() { choices.itemAt(0).forceActiveFocus(); }
+    function focusVerdict() { choices.focusChosen(); }
     function saveNote() {
         if (rule && note.text !== rule.note)
             win.setRule(program, rule.allow, note.text, rule.sites);
@@ -56,6 +68,8 @@ Rectangle {
 
     FiliIconButton {
         id: closer
+        // Above the scrolled content, that would take its clicks
+        z: 1
         anchors { top: parent.top; topMargin: FiliTheme.space2; right: parent.right; rightMargin: FiliTheme.space2 }
         name: "x"
         tip: Fili.tr("Close the details")
@@ -76,15 +90,26 @@ Rectangle {
             y: FiliTheme.space4
             width: flick.width - 2 * FiliTheme.space4
             spacing: FiliTheme.space2
-            Text {
+            Item {
                 width: parent.width - closer.width
-                wrapMode: Text.Wrap
-                textFormat: Text.PlainText
-                text: panel.program !== "" ? panel.win.nameOf(panel.program) : ""
-                font.family: FiliTheme.font
-                font.pixelSize: FiliTheme.sizeTitle
-                font.weight: FiliTheme.weightAccent
-                color: FiliTheme.text
+                height: Math.max(32, title.implicitHeight)
+                AppIcon {
+                    id: picture
+                    size: 32
+                    anchors.verticalCenter: parent.verticalCenter
+                    source: panel.entry ? panel.entry.icon : ""
+                }
+                Text {
+                    id: title
+                    anchors { left: picture.right; leftMargin: FiliTheme.space3; right: parent.right; verticalCenter: parent.verticalCenter }
+                    wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
+                    text: panel.program !== "" ? panel.win.nameOf(panel.program) : ""
+                    font.family: FiliTheme.font
+                    font.pixelSize: FiliTheme.sizeTitle
+                    font.weight: FiliTheme.weightAccent
+                    color: FiliTheme.text
+                }
             }
             TextEdit {
                 width: parent.width
@@ -92,7 +117,8 @@ Rectangle {
                 readOnly: true
                 selectByMouse: true
                 textFormat: TextEdit.PlainText
-                text: panel.program
+                text: panel.entry ? panel.entry.place : panel.program
+                visible: panel.identified
                 font.family: FiliTheme.mono
                 font.pixelSize: FiliTheme.sizeSmall
                 color: FiliTheme.textSecondary
@@ -102,10 +128,17 @@ Rectangle {
             Text {
                 width: parent.width
                 wrapMode: Text.Wrap
-                text: panel.pkg !== "" ? Fili.tr("Package %1").replace("%1", panel.pkg) : Fili.tr("Not from a package")
+                text: !panel.identified ? Fili.tr("The program ended before Douane could find its file: no rule can be written for it.") : panel.pkg !== "" ? Fili.tr("Package %1").replace("%1", panel.pkg) : Fili.tr("Not from a package")
                 font.family: FiliTheme.font
                 font.pixelSize: FiliTheme.sizeSmall
                 color: FiliTheme.textSecondary
+            }
+            // Lia says what to do with it, knowing what Douane knows; the choice stays below. Only where she is installed
+            FiliButton {
+                visible: panel.lia && panel.identified && !panel.interpreter
+                iconName: "chat"
+                label: Fili.tr("Ask Lia's Opinion…")
+                onClicked: panel.win.askOpinion(panel.program)
             }
             Text {
                 width: parent.width
@@ -117,49 +150,71 @@ Rectangle {
                 color: FiliTheme.warning
             }
 
-            // ---- Where it may go ----
-            FiliPanelSection { width: parent.width; text: Fili.tr("Outgoing Connections") }
+            // ---- An interpreter: what started it, whose rule counts ----
+            FiliPanelSection { width: parent.width; text: Fili.tr("Started by"); visible: panel.identified && panel.interpreter }
             Text {
                 width: parent.width
                 wrapMode: Text.Wrap
-                visible: panel.interpreter
-                text: Fili.tr("This program runs scripts for other programs: a rule here would apply to all of them. Give the rule to the application that starts it.")
+                visible: panel.identified && panel.interpreter
+                text: panel.startedBy.length > 0 ? Fili.tr("A script follows the rule of the application that started it. Give the rule to that application:")
+                    : Fili.tr("A script follows the rule of the application that started it. Douane has not seen which one: it is noted at the next refusal.")
                 font.family: FiliTheme.font
                 font.pixelSize: FiliTheme.size
-                color: FiliTheme.warning
+                color: FiliTheme.text
             }
-            Column {
+            Repeater {
+                model: panel.startedBy
+                StarterRow {
+                    required property var modelData
+                    width: column.width
+                    win: panel.win
+                    entry: modelData
+                }
+            }
+
+            // ---- Where it may go ----
+            FiliPanelSection { width: parent.width; text: Fili.tr("May connect to"); visible: panel.identified && (!panel.interpreter || panel.takesRule) }
+            Text {
                 width: parent.width
-                spacing: 2
-                visible: !panel.interpreter
-                Repeater {
-                    id: choices
-                    model: panel.win.verdicts
-                    FiliChoiceRow {
-                        required property var modelData
-                        width: parent.width
-                        label: modelData.label
-                        selected: modelData.value === "sites" && panel.choosingSites || !panel.choosingSites && panel.rule !== null && panel.rule.allow === modelData.value
-                        onClicked: {
-                            if (panel.win.busy || selected)
-                                return;
-                            panel.choosingSites = modelData.value === "sites";
-                            if (panel.choosingSites)
-                                siteField.forceActiveFocus();
-                            else
-                                panel.win.setRule(panel.program, modelData.value, panel.rule ? undefined : note.text);
-                        }
-                    }
+                wrapMode: Text.Wrap
+                visible: panel.interpreter && panel.takesRule
+                text: panel.choosing ? Fili.tr("Every script it runs gets this rule, whatever starts it.")
+                    : Fili.tr("For scripts that run on their own, detached from any application, it can have a rule itself. Every script it runs would then get it.")
+                font.family: FiliTheme.font
+                font.pixelSize: FiliTheme.sizeSmall
+                color: panel.choosing ? FiliTheme.warning : FiliTheme.textSecondary
+            }
+            FiliButton {
+                visible: panel.interpreter && panel.takesRule && !panel.choosing
+                label: Fili.tr("Give It a Rule Anyway…")
+                onClicked: {
+                    panel.ownRule = true;
+                    choices.focusChosen();
                 }
             }
             Text {
                 width: parent.width
                 wrapMode: Text.Wrap
-                visible: !panel.interpreter
-                text: panel.choosingSites ? panel.win.verdict("sites").text : panel.rule ? panel.win.verdict(panel.rule.allow).text : Fili.tr("No rule: this program goes where the mode lets it. Choose above to give it one.")
+                visible: panel.choosing && panel.rule === null
+                text: Fili.tr("No rule yet. Choose one:")
                 font.family: FiliTheme.font
-                font.pixelSize: FiliTheme.sizeSmall
-                color: FiliTheme.textSecondary
+                font.pixelSize: FiliTheme.size
+                color: FiliTheme.text
+            }
+            VerdictChoices {
+                id: choices
+                width: parent.width
+                visible: panel.choosing
+                win: panel.win
+                value: panel.choosingSites ? "sites" : panel.rule ? panel.rule.allow : ""
+                enabledState: !panel.win.busy
+                onPicked: v => {
+                    panel.choosingSites = v === "sites";
+                    if (panel.choosingSites)
+                        siteField.focusField();
+                    else
+                        panel.win.setRule(panel.program, v, panel.rule ? undefined : note.text);
+                }
             }
 
             // ---- Sites ----
@@ -210,15 +265,11 @@ Rectangle {
             Text {
                 width: parent.width
                 wrapMode: Text.Wrap
-                text: Fili.tr("The connections this program opens; their replies come back through them. What other computers may open towards this one is set by port, in Incoming.")
+                visible: panel.choosingSites || panel.sites.length > 0
+                text: panel.win.sitesNote
                 font.family: FiliTheme.font
                 font.pixelSize: FiliTheme.sizeSmall
                 color: FiliTheme.textSecondary
-            }
-            FiliButton {
-                iconName: "router"
-                label: Fili.tr("Incoming Connections…")
-                onClicked: panel.win.setPage("ports")
             }
 
             // ---- Why ----
@@ -278,7 +329,7 @@ Rectangle {
             Text {
                 width: parent.width
                 wrapMode: Text.Wrap
-                text: panel.peak === 0 ? Fili.tr("Nothing refused") : panel.refused.count === 1 ? Fili.tr("1 refusal in 30 days") : Fili.tr("%1 refusals in 30 days").replace("%1", panel.refused.count)
+                text: !panel.refused ? Fili.tr("Nothing refused") : panel.refused.count === 1 ? Fili.tr("1 refusal in 30 days") : Fili.tr("%1 refusals in 30 days").replace("%1", panel.refused.count)
                 font.family: FiliTheme.font
                 font.pixelSize: FiliTheme.sizeSmall
                 color: FiliTheme.textSecondary
@@ -291,6 +342,12 @@ Rectangle {
                 label: Fili.tr("Delete the Rule…")
                 enabledState: !panel.win.busy
                 onClicked: panel.win.removeRule(panel.program)
+            }
+            // What others may open towards this computer is set by port, not by program
+            FiliButton {
+                iconName: "router"
+                label: Fili.tr("Incoming Connections…")
+                onClicked: panel.win.setPage("ports")
             }
         }
     }

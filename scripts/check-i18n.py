@@ -5,7 +5,8 @@
 
 Texts are written in English in the code: tr("...") / trf("...") in src/*.rs, tr("...") in core/src/*.rs (placeholders {}) and Fili.tr("...") / Fili.trf("...") in
 qml/*.qml (and FiliHost.tr("...") in the QML of the fili-ui kit). Each catalog (i18n/<language>.json) needs an entry per text with the same %1, %2... placeholders; an entry
-that nothing uses any more is reported too. "@decimal" is the decimal separator of the language. Exit code 1 on any problem.
+that nothing uses any more is reported too. The modules of the fili-bar (shell/fili-bar/<module>/, FiliI18n.tr("...")) are
+checked against their own catalogs (shell/fili-bar/<module>/i18n/<language>.json) the same way. "@decimal" is the decimal separator of the language. Exit code 1 on any problem.
 """
 import glob
 import json
@@ -76,5 +77,25 @@ for catalog in catalogs:
     for k in sorted(set(entries) - texts - {"@decimal", "@name"}):
         print(f"{lang}: unused entry: {k}")
         problems += 1
+# The modules of the fili-bar (shell/fili-bar/<module>/): FiliI18n.tr("...") of their QML, their own catalogs
+for mod in sorted(glob.glob(f"{root}/shell/fili-bar/*/")):
+    mod_texts = set()
+    for path in glob.glob(f"{mod}*.qml"):
+        for m in re.finditer(r'FiliI18n\.tr\(\s*"((?:[^"\\]|\\.)*)"', open(path).read()):
+            mod_texts.add(json.loads('"' + m.group(1) + '"'))
+    name = os.path.basename(mod.rstrip("/"))
+    for catalog in sorted(glob.glob(f"{mod}i18n/*.json")):
+        lang = os.path.basename(catalog)[:-5]
+        entries = json.load(open(catalog))
+        for t in sorted(mod_texts - set(entries)):
+            print(f"fili-bar/{name} {lang}: missing: {t}")
+            problems += 1
+        for t in sorted(t for t in mod_texts & set(entries) if placeholders(t) != placeholders(entries[t])):
+            print(f"fili-bar/{name} {lang}: placeholders differ: {t}")
+            problems += 1
+        for k in sorted(set(entries) - mod_texts):
+            print(f"fili-bar/{name} {lang}: unused entry: {k}")
+            problems += 1
+    texts |= mod_texts
 print(f"{len(texts)} texts, {len(catalogs)} catalog(s), {problems} problem(s)")
 sys.exit(1 if problems else 0)

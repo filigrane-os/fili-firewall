@@ -14,6 +14,9 @@
 //     addresses of an allowed name kept for a day in `addrs`, under the program that holds the rule.
 // Refused: the system call fails with EPERM, and one event goes to the ring buffer (who, which address and port: the
 // watcher shows the address in its notification, and never writes it anywhere). Nothing is kept per process: the walk is redone at each connection, a few dozen reads of kernel memory.
+// Kernel ABI: eBPF instructions, BTF records and bpf attributes have fixed-width fields; descriptors, offsets and
+// immediates are stored as the kernel defines them, sign and width reinterpreted on purpose
+#![allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss)]
 use crate::bpf::{Asm, Cond, FP, R0, R1, R2, R3, R4, R5, R6, R7, R8, R9};
 use crate::btf::Fields;
 use std::os::unix::io::RawFd;
@@ -117,7 +120,7 @@ impl Event {
         let n = b.len().min(EVENT);
         full[..n].copy_from_slice(&b[..n]);
         // SAFETY: Event is plain data of EVENT bytes, read unaligned
-        Some(unsafe { std::ptr::read_unaligned(full.as_ptr() as *const Event) })
+        Some(unsafe { std::ptr::read_unaligned(full.as_ptr().cast::<Event>()) })
     }
     // The address refused, None when the engine did not say
     pub fn address(&self) -> Option<std::net::IpAddr> {
@@ -167,7 +170,7 @@ const DNS_PORT: i32 = 0x3500; // 53, network order read as a little-endian word
 
 // Copies `size` bytes of kernel memory at r`base` + `off` to the stack at `to` (zeroes when it cannot)
 fn read(a: &mut Asm, to: i16, size: i32, base: u8, off: u32) {
-    a.mov(R1, FP).add_imm(R1, to as i32).mov_imm(R2, size).mov(R3, base).add_imm(R3, off as i32).call(READ_KERNEL);
+    a.mov(R1, FP).add_imm(R1, i32::from(to)).mov_imm(R2, size).mov(R3, base).add_imm(R3, off as i32).call(READ_KERNEL);
 }
 // r`dst` = the pointer at r`base` + `off`
 fn follow(a: &mut Asm, dst: u8, base: u8, off: u32) {
@@ -192,7 +195,7 @@ pub fn classify4(a: &mut Asm) {
 // The same for IPv6, from the four words in r2 to r5; an IPv4 address written as IPv6 (::ffff:a.b.c.d) goes to classify4
 pub fn classify6(a: &mut Asm) {
     a.jump(Cond::Ne32(R2, 0), "global6").jump(Cond::Ne32(R3, 0), "global6");
-    a.jump(Cond::Eq32(R4, 0xffff0000u32 as i32), "mapped");
+    a.jump(Cond::Eq32(R4, 0xffff_0000_u32 as i32), "mapped");
     a.jump(Cond::Ne32(R4, 0), "global6");
     a.jump(Cond::Eq32(R5, 0), "local").jump(Cond::Eq32(R5, 0x0100_0000), "local"); // ::, ::1
     a.jump(Cond::Always, "wan");
@@ -210,14 +213,14 @@ fn emit(a: &mut Asm, family: u32, events: RawFd, f: &Fields) {
     a.store32_imm(FP, EVT + 12, family as i32);
     a.load32(R1, R6, USER_PORT).store32(FP, EVT + 16, R1);
     if family == 4 {
-        a.store32_imm(FP, EVT + 64, 0xffff0000u32 as i32);
+        a.store32_imm(FP, EVT + 64, 0xffff_0000_u32 as i32);
         a.load32(R1, R6, USER_IP4).store32(FP, EVT + 68, R1);
     } else {
         for i in 0..4 {
             a.load32(R1, R6, USER_IP6 + 4 * i).store32(FP, EVT + 56 + 4 * i, R1);
         }
     }
-    a.mov(R1, FP).add_imm(R1, (EVT + 40) as i32).mov_imm(R2, 16).call(CURRENT_COMM);
+    a.mov(R1, FP).add_imm(R1, i32::from(EVT + 40)).mov_imm(R2, 16).call(CURRENT_COMM);
     // The controlling terminal (none: a null pointer, whose reads fail and leave zeroes)
     a.call(CURRENT_TASK).mov(R8, R0);
     follow(a, R8, R8, f.signal);
@@ -225,9 +228,10 @@ fn emit(a: &mut Asm, family: u32, events: RawFd, f: &Fields) {
     read(a, EVT + 76, 4, R8, f.tty_index);
     follow(a, R8, R8, f.tty_driver);
     read(a, EVT + 72, 4, R8, f.major);
-    a.map(R1, events).mov(R2, FP).add_imm(R2, EVT as i32).mov_imm(R3, EVENT as i32).mov_imm(R4, 0).call(RINGBUF_OUTPUT);
+    a.map(R1, events).mov(R2, FP).add_imm(R2, i32::from(EVT)).mov_imm(R3, EVENT as i32).mov_imm(R4, 0).call(RINGBUF_OUTPUT);
 }
 
+#[allow(clippy::too_many_lines)] // the program in the kernel, instruction by instruction, read top to bottom
 pub fn program(family: u32, f: &Fields, m: &Maps) -> Vec<u64> {
     let (rules, events, seen) = (m.rules, m.events, m.seen);
     let mut a = Asm::new();
@@ -265,7 +269,7 @@ pub fn program(family: u32, f: &Fields, m: &Maps) -> Vec<u64> {
         // A task whose program cannot be read (a kernel thread, a read that failed) leaves the key at zero: that is the
         // entry of the mode, not a rule, and must not be taken for one
         a.load64(R1, FP, KEY + 8).jump(Cond::Eq(R1, 0), &next);
-        a.map(R1, rules).mov(R2, FP).add_imm(R2, KEY as i32).call(LOOKUP);
+        a.map(R1, rules).mov(R2, FP).add_imm(R2, i32::from(KEY)).call(LOOKUP);
         a.jump(Cond::Eq(R0, 0), &next);
         a.load32(R1, R0, 4).jump(Cond::Eq32(R1, ANY as i32), &found);
         a.load32(R2, FP, GEN).jump(Cond::Ne32R(R1, R2), &next);
@@ -301,7 +305,7 @@ pub fn program(family: u32, f: &Fields, m: &Maps) -> Vec<u64> {
     // No rule on the chain: the entry of the mode decides (none at all: allowed, as before the first sync)
     a.load32(R1, FP, ACC).jump(Cond::Ne(R1, 0), "ruled");
     a.zero64(FP, KEY).zero64(FP, KEY + 8);
-    a.map(R1, rules).mov(R2, FP).add_imm(R2, KEY as i32).call(LOOKUP);
+    a.map(R1, rules).mov(R2, FP).add_imm(R2, i32::from(KEY)).call(LOOKUP);
     a.jump(Cond::Eq(R0, 0), "allow");
     a.load32(R1, R0, 0).store32(FP, ACC, R1);
     a.store32_imm(FP, EVT + 20, UNRULED as i32);
@@ -317,10 +321,10 @@ pub fn program(family: u32, f: &Fields, m: &Maps) -> Vec<u64> {
     // Medium: the first connection of this program since boot is announced, once (key: the program itself)
     a.load32(R1, FP, EVT + 32).store32(FP, KEY, R1);
     a.load64(R1, FP, EVT + 24).store64(FP, KEY + 8, R1);
-    a.map(R1, seen).mov(R2, FP).add_imm(R2, KEY as i32).call(LOOKUP);
+    a.map(R1, seen).mov(R2, FP).add_imm(R2, i32::from(KEY)).call(LOOKUP);
     a.jump(Cond::Ne(R0, 0), "ruled");
     a.zero64(FP, TMP);
-    a.map(R1, seen).mov(R2, FP).add_imm(R2, KEY as i32).mov(R3, FP).add_imm(R3, TMP as i32).mov_imm(R4, 0).call(UPDATE);
+    a.map(R1, seen).mov(R2, FP).add_imm(R2, i32::from(KEY)).mov(R3, FP).add_imm(R3, i32::from(TMP)).mov_imm(R4, 0).call(UPDATE);
     a.store32_imm(FP, EVT + 8, ALL as i32);
     emit(&mut a, family, events, f);
     a.label("ruled");
@@ -329,7 +333,7 @@ pub fn program(family: u32, f: &Fields, m: &Maps) -> Vec<u64> {
     a.jump(Cond::Ne32(R1, SITES as i32), "classify");
     // Sites: the address, as `addrs` keeps it
     if family == 4 {
-        a.zero64(FP, LOOK + 16).store32_imm(FP, LOOK + 24, 0xffff0000u32 as i32);
+        a.zero64(FP, LOOK + 16).store32_imm(FP, LOOK + 24, 0xffff_0000_u32 as i32);
         a.load32(R1, R6, USER_IP4).store32(FP, LOOK + 28, R1);
     } else {
         for i in 0..4 {
@@ -338,10 +342,10 @@ pub fn program(family: u32, f: &Fields, m: &Maps) -> Vec<u64> {
     }
     // DNS to a resolver (even on loopback): allowed, and the socket marked so that its answers are read (`dns`)
     a.load32(R1, R6, USER_PORT).jump(Cond::Ne32(R1, DNS_PORT), "classify");
-    a.map(R1, m.resolvers).mov(R2, FP).add_imm(R2, (LOOK + 16) as i32).call(LOOKUP);
+    a.map(R1, m.resolvers).mov(R2, FP).add_imm(R2, i32::from(LOOK + 16)).call(LOOKUP);
     a.jump(Cond::Eq(R0, 0), "classify");
     a.mov(R1, R6).call(SOCKET_COOKIE).store64(FP, TMP, R0);
-    a.map(R1, m.dns).mov(R2, FP).add_imm(R2, TMP as i32).mov(R3, FP).add_imm(R3, LOOK as i32).mov_imm(R4, 0).call(UPDATE);
+    a.map(R1, m.dns).mov(R2, FP).add_imm(R2, i32::from(TMP)).mov(R3, FP).add_imm(R3, i32::from(LOOK)).mov_imm(R4, 0).call(UPDATE);
     a.jump(Cond::Always, "allow");
     a.label("classify");
     if family == 4 {
@@ -357,7 +361,7 @@ pub fn program(family: u32, f: &Fields, m: &Maps) -> Vec<u64> {
     a.label("wan");
     // Sites: an address one of its names resolved to, not too long ago
     a.load32(R1, FP, ACC).jump(Cond::Ne32(R1, SITES as i32), "refuse");
-    a.map(R1, m.addrs).mov(R2, FP).add_imm(R2, LOOK as i32).call(LOOKUP);
+    a.map(R1, m.addrs).mov(R2, FP).add_imm(R2, i32::from(LOOK)).call(LOOKUP);
     a.jump(Cond::Eq(R0, 0), "refuse");
     a.load64(R7, R0, 0).call(KTIME).jump(Cond::LtR(R0, R7), "allow");
     a.label("refuse");
@@ -390,17 +394,17 @@ pub fn dns(m: &Maps) -> Vec<u64> {
     // A marked socket, else nothing to do (every other packet ends here)
     a.load64(R1, R6, SKB_SK).jump(Cond::Eq(R1, 0), "out");
     a.mov(R1, R6).call(SOCKET_COOKIE).store64(FP, D_COOKIE, R0);
-    a.map(R1, m.dns).mov(R2, FP).add_imm(R2, D_COOKIE as i32).call(LOOKUP);
+    a.map(R1, m.dns).mov(R2, FP).add_imm(R2, i32::from(D_COOKIE)).call(LOOKUP);
     a.jump(Cond::Eq(R0, 0), "out");
     a.load64(R1, R0, 0).store64(FP, D_LOOK, R1).load64(R1, R0, 8).store64(FP, D_LOOK + 8, R1);
     // IP header: UDP, from a resolver
-    a.mov(R1, R6).mov_imm(R2, 0).mov(R3, FP).add_imm(R3, D_PKT as i32).mov_imm(R4, 40).call(SKB_LOAD_BYTES);
+    a.mov(R1, R6).mov_imm(R2, 0).mov(R3, FP).add_imm(R3, i32::from(D_PKT)).mov_imm(R4, 40).call(SKB_LOAD_BYTES);
     a.jump(Cond::Ne(R0, 0), "out");
     a.load8(R1, FP, D_PKT).mov(R2, R1).rsh_imm(R2, 4);
     a.jump(Cond::Eq(R2, 6), "ip6").jump(Cond::Ne(R2, 4), "out");
     a.load8(R2, FP, D_PKT + 9).jump(Cond::Ne(R2, 17), "out");
     a.and_imm(R1, 0x0f).lsh_imm(R1, 2).mov(R7, R1);
-    a.zero64(FP, D_LOOK + 16).store32_imm(FP, D_LOOK + 24, 0xffff0000u32 as i32);
+    a.zero64(FP, D_LOOK + 16).store32_imm(FP, D_LOOK + 24, 0xffff_0000_u32 as i32);
     a.load32(R1, FP, D_PKT + 12).store32(FP, D_LOOK + 28, R1);
     a.jump(Cond::Always, "from");
     a.label("ip6");
@@ -408,10 +412,10 @@ pub fn dns(m: &Maps) -> Vec<u64> {
     a.mov_imm(R7, 40);
     a.load64(R1, FP, D_PKT + 8).store64(FP, D_LOOK + 16, R1).load64(R1, FP, D_PKT + 16).store64(FP, D_LOOK + 24, R1);
     a.label("from");
-    a.map(R1, m.resolvers).mov(R2, FP).add_imm(R2, (D_LOOK + 16) as i32).call(LOOKUP);
+    a.map(R1, m.resolvers).mov(R2, FP).add_imm(R2, i32::from(D_LOOK + 16)).call(LOOKUP);
     a.jump(Cond::Eq(R0, 0), "out");
     // UDP header (8) and DNS header (12): from port 53, an answer without error to one question
-    a.mov(R1, R6).mov(R2, R7).mov(R3, FP).add_imm(R3, D_PKT as i32).mov_imm(R4, 20).call(SKB_LOAD_BYTES);
+    a.mov(R1, R6).mov(R2, R7).mov(R3, FP).add_imm(R3, i32::from(D_PKT)).mov_imm(R4, 20).call(SKB_LOAD_BYTES);
     a.jump(Cond::Ne(R0, 0), "out");
     a.load8(R1, FP, D_PKT).jump(Cond::Ne(R1, 0), "out");
     a.load8(R1, FP, D_PKT + 1).jump(Cond::Ne(R1, 53), "out");
@@ -422,7 +426,7 @@ pub fn dns(m: &Maps) -> Vec<u64> {
     a.load8(R8, FP, D_PKT + 14).lsh_imm(R8, 8).load8(R1, FP, D_PKT + 15).or(R8, R1);
     a.add_imm(R7, 20);
     // The question, copied to `scratch` after the program key
-    a.store32_imm(FP, D_ZERO, 0).map(R1, m.scratch).mov(R2, FP).add_imm(R2, D_ZERO as i32).call(LOOKUP);
+    a.store32_imm(FP, D_ZERO, 0).map(R1, m.scratch).mov(R2, FP).add_imm(R2, i32::from(D_ZERO)).call(LOOKUP);
     a.jump(Cond::Eq(R0, 0), "out");
     a.mov(R9, R0);
     a.load64(R1, FP, D_LOOK).store64(R9, 0, R1).load64(R1, FP, D_LOOK + 8).store64(R9, 8, R1);
@@ -449,7 +453,7 @@ pub fn dns(m: &Maps) -> Vec<u64> {
         if i > 0 {
             a.jump(Cond::Lt(R2, i as i32), &format!("zero{i}"));
         }
-        a.load8(R3, R9, at).mov(R4, R3).add_imm(R4, -(b'A' as i32)).jump(Cond::Gt(R4, 25), &next);
+        a.load8(R3, R9, at).mov(R4, R3).add_imm(R4, -i32::from(b'A')).jump(Cond::Gt(R4, 25), &next);
         a.add_imm(R3, 32).store8(R9, at, R3);
         a.label(&next);
     }
@@ -466,21 +470,21 @@ pub fn dns(m: &Maps) -> Vec<u64> {
     for k in 0..ANSWERS {
         let (v4, v6, keep, skip) = (format!("a{k}"), format!("aaaa{k}"), format!("keep{k}"), format!("skip{k}"));
         a.jump(Cond::Eq(R8, 0), "out").add_imm(R8, -1);
-        a.mov(R1, R6).mov(R2, R7).mov(R3, FP).add_imm(R3, D_RR as i32).mov_imm(R4, 12).call(SKB_LOAD_BYTES);
+        a.mov(R1, R6).mov(R2, R7).mov(R3, FP).add_imm(R3, i32::from(D_RR)).mov_imm(R4, 12).call(SKB_LOAD_BYTES);
         a.jump(Cond::Ne(R0, 0), "out");
         a.load8(R1, FP, D_RR).and_imm(R1, 0xc0).jump(Cond::Ne(R1, 0xc0), "out");
         a.load8(R9, FP, D_RR + 10).lsh_imm(R9, 8).load8(R1, FP, D_RR + 11).or(R9, R1);
         a.load8(R1, FP, D_RR + 2).jump(Cond::Ne(R1, 0), &skip);
         a.load8(R1, FP, D_RR + 3).jump(Cond::Eq(R1, 1), &v4).jump(Cond::Eq(R1, 28), &v6).jump(Cond::Always, &skip);
         a.label(&v4).jump(Cond::Ne(R9, 4), &skip);
-        a.zero64(FP, D_LOOK + 16).store32_imm(FP, D_LOOK + 24, 0xffff0000u32 as i32);
-        a.mov(R1, R6).mov(R2, R7).add_imm(R2, 12).mov(R3, FP).add_imm(R3, (D_LOOK + 28) as i32).mov_imm(R4, 4);
+        a.zero64(FP, D_LOOK + 16).store32_imm(FP, D_LOOK + 24, 0xffff_0000_u32 as i32);
+        a.mov(R1, R6).mov(R2, R7).add_imm(R2, 12).mov(R3, FP).add_imm(R3, i32::from(D_LOOK + 28)).mov_imm(R4, 4);
         a.call(SKB_LOAD_BYTES).jump(Cond::Ne(R0, 0), "out").jump(Cond::Always, &keep);
         a.label(&v6).jump(Cond::Ne(R9, 16), &skip);
-        a.mov(R1, R6).mov(R2, R7).add_imm(R2, 12).mov(R3, FP).add_imm(R3, (D_LOOK + 16) as i32).mov_imm(R4, 16);
+        a.mov(R1, R6).mov(R2, R7).add_imm(R2, 12).mov(R3, FP).add_imm(R3, i32::from(D_LOOK + 16)).mov_imm(R4, 16);
         a.call(SKB_LOAD_BYTES).jump(Cond::Ne(R0, 0), "out");
         a.label(&keep);
-        a.map(R1, m.addrs).mov(R2, FP).add_imm(R2, D_LOOK as i32).mov(R3, FP).add_imm(R3, D_EXP as i32).mov_imm(R4, 0);
+        a.map(R1, m.addrs).mov(R2, FP).add_imm(R2, i32::from(D_LOOK)).mov(R3, FP).add_imm(R3, i32::from(D_EXP)).mov_imm(R4, 0);
         a.call(UPDATE);
         a.label(&skip).add_imm(R7, 12).add(R7, R9);
     }
@@ -499,23 +503,23 @@ mod tests {
         loop {
             let c = code[pc];
             let (opc, dst, src) = (c as u8, (c >> 8 & 0xf) as usize, (c >> 12 & 0xf) as usize);
-            let off = (c >> 16) as u16 as i16 as i64;
+            let off = i64::from((c >> 16) as u16 as i16);
             let imm = (c >> 32) as u32 as i32;
             pc += 1;
             let jump = |taken: bool, pc: &mut usize| {
                 if taken {
-                    *pc = (*pc as i64 + off) as usize
+                    *pc = (*pc as i64 + off) as usize;
                 }
             };
             match opc {
-                0xb7 => r[dst] = imm as i64 as u64,
+                0xb7 => r[dst] = i64::from(imm) as u64,
                 0xbf => r[dst] = r[src],
-                0xbc => r[dst] = r[src] as u32 as u64,
-                0x54 => r[dst] = (r[dst] as u32 & imm as u32) as u64,
+                0xbc => r[dst] = u64::from(r[src] as u32),
+                0x54 => r[dst] = u64::from(r[dst] as u32 & imm as u32),
                 0x61 => {
                     assert_eq!(src, 6, "only the context is read");
                     let at = off as usize;
-                    r[dst] = u32::from_le_bytes(ctx[at..at + 4].try_into().unwrap()) as u64
+                    r[dst] = u64::from(u32::from_le_bytes(ctx[at..at + 4].try_into().unwrap()));
                 }
                 0x05 => jump(true, &mut pc),
                 0x16 => jump(r[dst] as u32 == imm as u32, &mut pc),
@@ -681,13 +685,13 @@ mod tests {
             loop {
                 let c = code[pc];
                 let (opc, dst, src) = (c as u8, (c >> 8 & 0xf) as usize, (c >> 12 & 0xf) as usize);
-                let off = (c >> 16) as u16 as i16 as i64;
-                let imm = (c >> 32) as u32 as i32 as i64 as u64;
+                let off = i64::from((c >> 16) as u16 as i16);
+                let imm = i64::from((c >> 32) as u32 as i32) as u64;
                 pc += 1;
                 let addr = |base: u64| base.wrapping_add(off as u64);
                 let mut cond = |taken: bool| {
                     if taken {
-                        pc = (pc as i64 + off) as usize
+                        pc = (pc as i64 + off) as usize;
                     }
                 };
                 match opc {
@@ -702,7 +706,7 @@ mod tests {
                     0x77 => r[dst] >>= imm,
                     0x18 => {
                         r[dst] = imm;
-                        pc += 1
+                        pc += 1;
                     }
                     0x61 | 0x71 | 0x79 if src == 6 => {
                         r[dst] = match off {
@@ -711,8 +715,8 @@ mod tests {
                             _ => panic!("context field {off}"),
                         }
                     }
-                    0x71 => r[dst] = self.mem(addr(r[src]), 1)[0] as u64,
-                    0x61 => r[dst] = u32::from_le_bytes(self.mem(addr(r[src]), 4).try_into().unwrap()) as u64,
+                    0x71 => r[dst] = u64::from(self.mem(addr(r[src]), 1)[0]),
+                    0x61 => r[dst] = u64::from(u32::from_le_bytes(self.mem(addr(r[src]), 4).try_into().unwrap())),
                     0x79 => r[dst] = u64::from_le_bytes(self.mem(addr(r[src]), 8).try_into().unwrap()),
                     0x73 => self.mem(addr(r[dst]), 1)[0] = r[src] as u8,
                     0x63 => self.mem(addr(r[dst]), 4).copy_from_slice(&(r[src] as u32).to_le_bytes()),

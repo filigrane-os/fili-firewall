@@ -21,11 +21,17 @@ fn main() {
                 "qml/ProgramsPage.qml",
                 "qml/RefusedPage.qml",
                 "qml/PortsPage.qml",
-                "qml/RuleRow.qml",
+                "qml/ProgramRow.qml",
+                "qml/StarterRow.qml",
+                "qml/ProgramGroup.qml",
+                "qml/AppIcon.qml",
+                "qml/Banner.qml",
+                "qml/VerdictChoices.qml",
                 "qml/RulePanel.qml",
                 "qml/AddSheet.qml",
                 "qml/PortSheet.qml",
                 "qml/ModesSheet.qml",
+                "qml/AskWindow.qml",
             ])
             .depend("Fili.UI")
             .depend("QtQuick")

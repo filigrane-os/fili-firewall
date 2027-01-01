@@ -20,12 +20,12 @@ pub fn of(path: &Path) -> io::Result<Id> {
     // SAFETY: statx fills the zeroed structure
     let st = unsafe {
         let mut st: libc::statx = mem::zeroed();
-        if libc::statx(libc::AT_FDCWD, c.as_ptr(), 0, STATX_INO | STATX_MNT_ID, &mut st) != 0 {
+        if libc::statx(libc::AT_FDCWD, c.as_ptr(), 0, STATX_INO | STATX_MNT_ID, &raw mut st) != 0 {
             return Err(io::Error::last_os_error());
         }
         st
     };
-    if st.stx_mode as u32 & libc::S_IFMT != libc::S_IFREG {
+    if u32::from(st.stx_mode) & libc::S_IFMT != libc::S_IFREG {
         return Err(io::Error::other("not a file"));
     }
     let mountinfo = fs::read_to_string("/proc/self/mountinfo")?;
@@ -33,6 +33,8 @@ pub fn of(path: &Path) -> io::Result<Id> {
     let generation = fs::File::open(path).ok().and_then(|f| {
         let mut g: libc::c_long = 0;
         // SAFETY: the ioctl writes one long
+        // The generation is a 32-bit number the kernel hands over in a long
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         (unsafe { libc::ioctl(f.as_raw_fd(), FS_IOC_GETVERSION as _, &mut g) } == 0).then_some(g as u32)
     });
     Ok(Id { dev, ino: st.stx_ino, generation })

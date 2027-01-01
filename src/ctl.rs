@@ -29,7 +29,7 @@ fn replies() -> &'static Replies {
 /// The window answers the command `id` (called from QML, `Fili.reply`).
 pub fn reply(id: i32, answer: &str) {
     let r = replies();
-    r.answers.lock().unwrap_or_else(|e| e.into_inner()).insert(id, answer.to_string());
+    r.answers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id, answer.to_string());
     r.wake.notify_all();
 }
 
@@ -43,10 +43,7 @@ pub fn serve(on: impl Fn(i32, String, String) + Send + 'static) {
         let mut next = 0;
         for stream in listener.incoming().flatten() {
             let mut line = String::new();
-            let mut writer = match stream.try_clone() {
-                Ok(w) => w,
-                Err(_) => continue,
-            };
+            let Ok(mut writer) = stream.try_clone() else { continue };
             if BufReader::new(stream).read_line(&mut line).is_err() {
                 continue;
             }
@@ -54,7 +51,7 @@ pub fn serve(on: impl Fn(i32, String, String) + Send + 'static) {
             next += 1;
             on(next, verb.to_string(), arg.to_string());
             let r = replies();
-            let mut answers = r.answers.lock().unwrap_or_else(|e| e.into_inner());
+            let mut answers = r.answers.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let end = std::time::Instant::now() + Duration::from_secs(3);
             let answer = loop {
                 if let Some(a) = answers.remove(&next) {
@@ -64,7 +61,7 @@ pub fn serve(on: impl Fn(i32, String, String) + Send + 'static) {
                 if left.is_zero() {
                     break "{\"ok\":false,\"error\":\"no answer from the window\"}".to_string();
                 }
-                answers = r.wake.wait_timeout(answers, left).unwrap_or_else(|e| e.into_inner()).0;
+                answers = r.wake.wait_timeout(answers, left).unwrap_or_else(std::sync::PoisonError::into_inner).0;
             };
             let _ = writeln!(writer, "{answer}");
         }
@@ -75,7 +72,7 @@ pub fn serve(on: impl Fn(i32, String, String) + Send + 'static) {
 pub fn windows() -> Vec<u32> {
     let Ok(read) = std::fs::read_dir(runtime_dir()) else { return Vec::new() };
     let mut pids: Vec<u32> = read
-        .filter_map(|e| e.ok())
+        .filter_map(std::result::Result::ok)
         .filter_map(|e| e.file_name().to_string_lossy().strip_prefix("fili-firewall.")?.strip_suffix(".sock")?.parse().ok())
         .filter(|pid| {
             let alive = UnixStream::connect(socket_path(*pid)).is_ok();
@@ -85,7 +82,7 @@ pub fn windows() -> Vec<u32> {
             alive
         })
         .collect();
-    pids.sort();
+    pids.sort_unstable();
     pids
 }
 

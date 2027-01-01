@@ -2,6 +2,9 @@
 // file): read once, at load time, from the description of its own types (/sys/kernel/btf/vmlinux). It changes from one kernel
 // to the next, so it cannot be written down. Members of anonymous structures and unions are followed (mm_struct keeps most of
 // its fields in one).
+// Kernel ABI: eBPF instructions, BTF records and bpf attributes have fixed-width fields; descriptors, offsets and
+// immediates are stored as the kernel defines them, sign and width reinterpreted on purpose
+#![allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss)]
 use std::fs;
 
 #[derive(Clone, Copy, Debug, PartialEq)]

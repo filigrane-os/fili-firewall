@@ -4,11 +4,19 @@
 // looks broken otherwise, and its own error ("could not connect") does not say who refused it. A process with a terminal
 // gets one line there, under the command that failed; the others a notification, one per program and address per hour
 // (per day in light mode), one a minute at most per program. The mode decides for the programs without a rule: in medium their first connection is
-// announced once (Refuse, Local network only), in strict they are refused and asked (Allow, Local network only, Never); the
-// answer becomes a rule of origin "asked" (`fili-firewall-engine rule answer`), and allowing asks for the password. It also watches the folders of the programs that have a rule: a package update puts a
+// announced once (Refuse, Local network only), in strict they are refused and asked, in a window of its own with the facts
+// of the connection and what each answer does (`fili-firewall-window --ask`; a notification where it cannot open, the
+// cross or Escape decide nothing and the question comes back later, CLOSED_WAIT): Allow once, Deny once, Always allow,
+// Local network only, Never, and "Ask Lia's opinion…" where the assistant is installed: it decides nothing, hands Lia
+// what Douane knows (opinion.rs) and asks the same question again at once; "Deny once" keeps the program refused and unasked while it runs, nothing written; any other
+// answer but "Allow once" becomes a rule of origin "asked" (`fili-firewall-engine rule answer`); no answer asks for a password unless the setting `password ask` is on. It also watches the folders of the programs that have a rule: a package update puts a
 // new file (a new inode) in place, and the kernel would no longer recognise the program; the watcher then asks root to read
 // the rules again (`refresh`, allowed without a password, it changes nothing but the map).
-use crate::{apps, bpf, engine, i18n::tr, ident, progs, rules};
+// Kernel ABI: eBPF instructions, BTF records and bpf attributes have fixed-width fields; descriptors, offsets and
+// immediates are stored as the kernel defines them, sign and width reinterpreted on purpose
+#![allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss)]
+use crate::{apps, bpf, engine, i18n::tr, ident, opinion, progs, root, rules};
+use std::fmt::Write as _;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     env, fs, io,
@@ -16,25 +24,20 @@ use std::{
     os::unix::io::{AsRawFd, RawFd},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 pub fn state_dir() -> PathBuf {
     let base = env::var("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(env::var("HOME").unwrap_or_default()).join(".local/state"));
+        .map_or_else(|_| PathBuf::from(env::var("HOME").unwrap_or_default()).join(".local/state"), PathBuf::from);
     base.join("filigrane/fili-firewall")
 }
 
 pub fn today() -> String {
-    let secs = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) as libc::time_t;
-    // SAFETY: localtime_r fills the zeroed structure
-    let tm = unsafe {
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&secs, &mut tm);
-        tm
-    };
-    format!("{:04}-{:02}-{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday)
+    let secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+    let (y, m, d) = crate::sys::local_ymd(secs);
+    format!("{y:04}-{m:02}-{d:02}")
 }
 
 // ---- counts: "day<TAB>program<TAB>count", the last 30 days ----
@@ -45,24 +48,80 @@ pub fn read_counts(path: &Path) -> Counts {
     let mut c = Counts::new();
     for line in fs::read_to_string(path).unwrap_or_default().lines() {
         let f: Vec<&str> = line.split('\t').collect();
-        if let [day, prog, n] = f[..] {
-            if let Ok(n) = n.parse() {
-                c.insert((day.to_string(), prog.to_string()), n);
-            }
+        if let [day, prog, n] = f[..]
+            && let Ok(n) = n.parse()
+        {
+            c.insert((day.to_string(), prog.to_string()), n);
         }
     }
     c
 }
 
-fn write_counts(path: &Path, c: &Counts) -> io::Result<()> {
+// The first of the last 30 days with refusals ("" when there are fewer)
+fn oldest_kept(c: &Counts) -> &str {
     let mut days: Vec<&String> = c.keys().map(|(d, _)| d).collect();
     days.dedup();
-    let keep = days.iter().rev().nth(29).map(|d| d.as_str()).unwrap_or("");
-    let text: String = c.iter().filter(|((d, _), _)| d.as_str() >= keep).map(|((d, p), n)| format!("{d}\t{p}\t{n}\n")).collect();
+    days.iter().rev().nth(29).map_or("", |d| d.as_str())
+}
+
+fn write_counts(path: &Path, c: &Counts) -> io::Result<()> {
+    let keep = oldest_kept(c);
+    let text = c.iter().filter(|((d, _), _)| d.as_str() >= keep).fold(String::new(), |mut text, ((d, p), n)| {
+        let _ = writeln!(text, "{d}\t{p}\t{n}");
+        text
+    });
     fs::create_dir_all(path.parent().unwrap())?;
     let tmp = path.with_extension("tmp");
     fs::write(&tmp, text)?;
     fs::rename(tmp, path)
+}
+
+// ---- what started the interpreters: "day<TAB>interpreter<TAB>application<TAB>count", as long as the counts ----
+
+// An interpreter refused says nothing by itself: the rule to give is the one of the application that started it
+pub type Started = BTreeMap<(String, String, String), u64>;
+
+pub fn started_path() -> PathBuf {
+    state_dir().join("started.tsv")
+}
+
+pub fn read_started(path: &Path) -> Started {
+    let mut s = Started::new();
+    for line in fs::read_to_string(path).unwrap_or_default().lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        if let [day, prog, by, n] = f[..]
+            && let Ok(n) = n.parse()
+        {
+            s.insert((day.to_string(), prog.to_string(), by.to_string()), n);
+        }
+    }
+    s
+}
+
+// The days the counts no longer keep are dropped
+fn write_started(path: &Path, s: &Started, counts: &Counts) -> io::Result<()> {
+    let first = oldest_kept(counts);
+    let text = s.iter().filter(|((d, _, _), _)| d.as_str() >= first).fold(String::new(), |mut text, ((d, p, by), n)| {
+        let _ = writeln!(text, "{d}\t{p}\t{by}\t{n}");
+        text
+    });
+    fs::create_dir_all(path.parent().unwrap())?;
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, text)?;
+    fs::rename(tmp, path)
+}
+
+// The applications that started an interpreter, the most refused first
+pub fn started_by<'a>(s: &'a Started, program: &str) -> Vec<(&'a str, u64)> {
+    let mut per: BTreeMap<&str, u64> = BTreeMap::new();
+    for ((_, p, by), n) in s {
+        if p == program {
+            *per.entry(by).or_insert(0) += n;
+        }
+    }
+    let mut out: Vec<_> = per.into_iter().collect();
+    out.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    out
 }
 
 // ---- the ring buffer, read as the kernel lays it out: a consumer page, then a producer page and the data twice ----
@@ -94,7 +153,7 @@ impl Ring {
             }
             Ok(Ring {
                 fd,
-                consumer: c as *mut u64,
+                consumer: c.cast::<u64>(),
                 producer: p as *const u64,
                 data: (p as *const u8).add(page),
                 mask: size as u64 - 1,
@@ -117,7 +176,9 @@ impl Ring {
                     break;
                 }
                 let head = self.data.add((cons & self.mask) as usize);
-                let len = std::ptr::read_volatile(head as *const u32);
+                // The kernel aligns every record header of the ring buffer to 8 bytes
+                #[allow(clippy::cast_ptr_alignment)]
+                let len = std::ptr::read_volatile(head.cast::<u32>());
                 if len & BUSY != 0 {
                     break;
                 }
@@ -163,8 +224,7 @@ fn by_name(e: &progs::Event) -> Option<String> {
 
 pub fn user_rules_path() -> PathBuf {
     let base = env::var("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(env::var("HOME").unwrap_or_default()).join(".config"));
+        .map_or_else(|_| PathBuf::from(env::var("HOME").unwrap_or_default()).join(".config"), PathBuf::from);
     base.join("filigrane/fili-firewall.toml")
 }
 
@@ -203,22 +263,287 @@ fn program_to_ask(e: &progs::Event) -> Option<String> {
     None
 }
 
-// A notification with buttons, waited for in a thread: the button chosen (all, lan or none) becomes the rule of `path`
-fn ask(title: &str, body: &str, buttons: &[(&str, String)], path: &str) {
-    let Ok(exe) = env::current_exe() else { return };
-    let mut args: Vec<String> = ["-a", "Douane", "-i", "fili-firewall", "-u", "critical"].map(String::from).to_vec();
-    for (key, label) in buttons {
-        args.push("-A".into());
-        args.push(format!("{key}={label}"));
+// What the answers of the strict question leave for a while, nothing written: the programs refused once ("Deny once"), not
+// asked again while they run (forgotten when they quit), and the questions closed without an answer (the cross, Escape),
+// asked again when the program still tries, later at each close (CLOSED_WAIT); both forgotten when the program quits, the
+// closes also when an answer is chosen. For "Ask Lia's opinion…", the addresses each program without a rule tried (in
+// memory only, forgotten with the rest: Douane never writes an address down) and its last process
+#[derive(Default)]
+struct Pending {
+    denied: BTreeSet<String>,
+    closed: HashMap<String, Closed>,
+    tried: HashMap<String, (u32, Vec<opinion::Tried>)>,
+}
+
+// The programs whose attempts are kept, at most (the oldest question is not dropped for a new one: a new one waits)
+const MAX_TRIED_PROGRAMS: usize = 64;
+
+fn note_attempt(p: &mut Pending, path: &str, pid: u32, addr: Option<IpAddr>, port: u16) {
+    if !p.tried.contains_key(path) && p.tried.len() >= MAX_TRIED_PROGRAMS {
+        return;
     }
-    args.push(title.into());
-    args.push(body.into());
-    let path = path.to_string();
+    let entry = p.tried.entry(path.to_string()).or_insert((pid, Vec::new()));
+    entry.0 = pid;
+    opinion::note_tried(&mut entry.1, addr, port);
+}
+type Answers = Arc<Mutex<Pending>>;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Closed {
+    since: Option<Instant>, // None while the question asked again is open
+    times: usize,
+}
+
+// The wait after the first close, the second, then every next one
+const CLOSED_WAIT: [Duration; 3] = [Duration::from_mins(5), Duration::from_mins(15), Duration::from_hours(1)];
+
+fn closed_wait(times: usize) -> Duration {
+    CLOSED_WAIT[times.clamp(1, CLOSED_WAIT.len()) - 1]
+}
+
+// A question closed without an answer (the cross, Escape, the bubble dismissed): one more close
+fn note_closed(p: &mut Pending, path: &str, now: Instant) {
+    let c = p.closed.entry(path.to_string()).or_insert(Closed { since: None, times: 0 });
+    c.times += 1;
+    c.since = Some(now);
+}
+
+// For a refused program without a rule: None when its question may be asked now, Some(false) to stay silent; Some(true)
+// when a question closed without an answer is due again (the usual limits then do not hold)
+fn question_state(p: &mut Pending, path: &str, now: Instant) -> Option<bool> {
+    if p.denied.contains(path) {
+        return Some(false);
+    }
+    let c = p.closed.get_mut(path)?;
+    match c.since {
+        Some(t) if now.duration_since(t) >= closed_wait(c.times) => {
+            c.since = None;
+            Some(true)
+        }
+        _ => Some(false),
+    }
+}
+
+// One answer of a question: its key (what the watcher does with it), its label, and what it does, said in full (under the
+// label in the window; a bubble has no room for it)
+#[derive(Clone, Debug, PartialEq)]
+struct Choice {
+    key: &'static str,
+    label: String,
+    hint: String,
+}
+
+fn choice(key: &'static str, label: String, hint: String) -> Choice {
+    Choice { key, label, hint }
+}
+
+// What an answer that lets the program out costs when the setting asks for it (`fili-firewall-engine password ask`)
+fn with_password(text: String, password: bool) -> String {
+    if password { format!("{text} {}", tr("Asks for the administrator password.", &[])) } else { text }
+}
+
+fn password_asked() -> bool {
+    Path::new(&root::ask_mark_path()).exists()
+}
+
+// The answers of the strict question, "Allow once" and "Deny once" first: neither is a rule. "Ask Lia's opinion…" last,
+// where the assistant is installed: not an answer, the question comes back at once
+fn strict_choices(lia: bool, password: bool) -> Vec<Choice> {
+    let mut c = vec![
+        choice(
+            "once",
+            tr("Allow once", &[]),
+            with_password(tr("It may connect until it quits; nothing is kept, and Douane asks again next time.", &[]), password),
+        ),
+        choice(
+            "deny",
+            tr("Deny once", &[]),
+            tr("It stays refused until it quits, without more questions; nothing is kept, and Douane asks again next time.", &[]),
+        ),
+        choice(
+            "all",
+            tr("Always allow", &[]),
+            with_password(tr("A rule: it may connect anywhere, to the Internet too.", &[]), password),
+        ),
+        choice(
+            "lan",
+            tr("Local network only", &[]),
+            with_password(tr("A rule: this computer and the local network (printers, NAS), never the Internet.", &[]), password),
+        ),
+        choice("none", tr("Never", &[]), tr("A rule: every connection refused, with no more questions about it.", &[])),
+    ];
+    if lia {
+        c.push(choice(
+            LIA,
+            tr("Ask Lia's Opinion…", &[]),
+            tr(
+                "Lia reads what Douane knows of this program and answers in her window. It decides nothing: you choose here.",
+                &[],
+            ),
+        ));
+    }
+    c
+}
+
+// The key of "Ask Lia's opinion…"; "default" is the click on a bubble, which asks her too where she is offered
+const LIA: &str = "lia";
+
+// A question: what it is about, the facts of the connection (label, value) and the answers. `more` is said in a
+// notification only: in the window each answer says what it does
+#[derive(Clone, Debug, PartialEq)]
+struct Question {
+    title: String,
+    body: String,
+    more: String,
+    rows: Vec<(String, String)>,
+    choices: Vec<Choice>,
+}
+
+impl Question {
+    fn offers_lia(&self) -> bool {
+        self.choices.iter().any(|c| c.key == LIA)
+    }
+
+    // What the question becomes once Lia was asked: the same question, without asking her again, and a word that the
+    // choice is still to make
+    fn after_lia(&self) -> Question {
+        Question {
+            choices: self.choices.iter().filter(|c| c.key != LIA).cloned().collect(),
+            body: format!("{} {}", self.body, tr("Lia gives her opinion in her window; the choice stays yours, here.", &[])),
+            ..self.clone()
+        }
+    }
+
+    // What the window reads (`fili-firewall-window --ask JSON`, qml/AskWindow.qml)
+    fn json(&self) -> String {
+        let rows: Vec<String> = self.rows.iter().map(|(k, v)| format!("[{},{}]", json_string(k), json_string(v))).collect();
+        let choices: Vec<String> = self
+            .choices
+            .iter()
+            .map(|c| {
+                format!(
+                    "{{\"key\":{},\"label\":{},\"hint\":{}}}",
+                    json_string(c.key),
+                    json_string(&c.label),
+                    json_string(&c.hint)
+                )
+            })
+            .collect();
+        format!(
+            "{{\"title\":{},\"text\":{},\"rows\":[{}],\"choices\":[{}]}}",
+            json_string(&self.title),
+            json_string(&self.body),
+            rows.join(","),
+            choices.join(",")
+        )
+    }
+
+    // The same as a notification (when the window cannot open): the buttons of a bubble are few (four in the fili-shell),
+    // so "Ask Lia's opinion…" is also the click on the bubble, and said
+    fn notify_args(&self) -> Vec<String> {
+        let mut args: Vec<String> = ["-a", "Douane", "-i", "fili-firewall", "-u", "critical"].map(String::from).to_vec();
+        for c in &self.choices {
+            args.push("-A".into());
+            args.push(format!("{}={}", c.key, c.label));
+        }
+        let mut body = if self.more.is_empty() { self.body.clone() } else { format!("{} {}", self.body, self.more) };
+        if self.offers_lia() {
+            args.push("-A".into());
+            args.push(format!("default={}", tr("Ask Lia's Opinion…", &[])));
+            body = format!("{body} {}", tr("Click the bubble to ask Lia's opinion.", &[]));
+        }
+        args.push(self.title.clone());
+        args.push(body);
+        args
+    }
+}
+
+// What is known of the connection, shown in the window so the answer can be an informed one: the program, its command
+// line (cut, the values of secret-looking options hidden), where it went and what that probably is
+fn details(e: &progs::Event, path: &str) -> Vec<(String, String)> {
+    let mut rows = vec![(tr("Program", &[]), path.to_string())];
+    let line = opinion::command_of(e.pid);
+    if !line.is_empty() && line != path {
+        rows.push((tr("Command", &[]), line));
+    }
+    let mut value = destination(e.address(), e.port());
+    match e.address() {
+        Some(a) if a.is_loopback() => value = format!("{value} ({})", tr("this computer", &[])),
+        Some(a) if opinion::is_local(a) => value = format!("{value} ({})", tr("local network", &[])),
+        Some(_) => value = format!("{value} ({})", tr("Internet", &[])),
+        None => {}
+    }
+    let service = opinion::service(e.port());
+    if !service.is_empty() {
+        value = format!("{value}, {service}");
+    }
+    rows.push((tr("Destination", &[]), value));
+    rows
+}
+
+// Keeps the programs refused once that still run
+fn forget_gone(denied: &mut BTreeSet<String>, runs: impl Fn(&str) -> bool) {
+    denied.retain(|p| runs(p));
+}
+
+// The question in a window of its own: Some(the key chosen), Some("") when closed without an answer (the cross, Escape),
+// None when the window could not open (no Qt, no display: the notification then asks)
+fn in_window(q: &Question) -> Option<String> {
+    let out = Command::new("fili-firewall-window")
+        .args(["--ask", &q.json()])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+// The question in a notification with buttons: the key of the button, "default" for the click on the bubble ("lia" where
+// she is offered), "" when dismissed; None without notify-send
+fn in_bubble(q: &Question) -> Option<String> {
+    let out = Command::new("notify-send").args(q.notify_args()).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    let choice = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    Some(if choice == "default" && q.offers_lia() { LIA.to_string() } else { choice })
+}
+
+// A question, waited for in a thread: the strict one (`question`) in its window, or in a notification where the window
+// cannot open; the first connection announced in medium mode always in a notification. The answer chosen (all, lan or none)
+// becomes the rule of `path`; "once" allows it while it runs, "deny" keeps it refused and unasked while it runs. A strict
+// question closed without an answer (`question`) is asked again after CLOSED_WAIT. "lia" hands Lia the brief of the
+// program (`name`), then asks the same question again: the program stays refused meanwhile
+fn ask(q: Question, path: &str, name: &str, answers: &Answers, question: bool) {
+    let Ok(exe) = env::current_exe() else { return };
+    let (path, name) = (path.to_string(), name.to_string());
+    let answers = Arc::clone(answers);
     std::thread::spawn(move || {
-        let Ok(out) = Command::new("notify-send").args(&args).stdin(Stdio::null()).stderr(Stdio::null()).output() else {
-            return;
+        let mut q = q;
+        let choice = loop {
+            let shown = if question { in_window(&q) } else { None };
+            let Some(choice) = shown.or_else(|| in_bubble(&q)) else { return };
+            if choice != LIA || !q.offers_lia() {
+                break choice;
+            }
+            // Read when asked, so that the attempts made since the question are in it
+            let (pid, tried) = answers
+                .lock()
+                .ok()
+                .and_then(|a| a.tried.get(&path).cloned())
+                .map_or((None, Vec::new()), |(pid, t)| (Some(pid), t));
+            opinion::ask(&opinion::brief(&opinion::gather(&path, &name, pid, Some(tried), true)), false);
+            q = q.after_lia();
         };
-        let choice = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let answered = matches!(choice.as_str(), "once" | "deny" | "all" | "lan" | "none");
+        if let Ok(mut a) = answers.lock() {
+            if answered {
+                a.closed.remove(&path);
+                a.tried.remove(&path);
+            } else if question {
+                note_closed(&mut a, &path, Instant::now());
+            }
+            if choice == "deny" {
+                a.denied.insert(path.clone());
+            }
+        }
         if choice == "once" {
             let _ = Command::new(exe).args(["rule", "once", &path]).stdin(Stdio::null()).status();
         } else if matches!(choice.as_str(), "all" | "lan" | "none") {
@@ -233,7 +558,9 @@ fn json_string(s: &str) -> String {
         match c {
             '"' => o.push_str("\\\""),
             '\\' => o.push_str("\\\\"),
-            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(o, "\\u{:04x}", c as u32);
+            }
             c => o.push(c),
         }
     }
@@ -241,13 +568,42 @@ fn json_string(s: &str) -> String {
     o
 }
 
+// Who an event is about: the program, and the one its question is about (program_to_ask)
+#[derive(Clone, Debug, PartialEq)]
+struct Origin {
+    path: String,
+    asked: Option<String>,
+}
+
+// The processes already identified, with the file the kernel saw. A burst of refusals outlives the process that made it
+// (`bundle update` gives up within a moment): what its first event told holds for the next ones
+type Known = HashMap<u32, (u32, u64, Origin)>;
+const MAX_KNOWN: usize = 256;
+
+fn origin(known: &mut Known, e: &progs::Event) -> Origin {
+    let now = Origin { path: program_of(e), asked: program_to_ask(e) };
+    if exe_of(e.pid).is_some() {
+        if known.len() >= MAX_KNOWN {
+            known.clear();
+        }
+        known.insert(e.pid, (e.dev, e.ino, now.clone()));
+        return now;
+    }
+    match known.get(&e.pid) {
+        Some((dev, ino, before)) if (*dev, *ino) == (e.dev, e.ino) => before.clone(),
+        _ => now,
+    }
+}
+
 struct Notifier {
+    known: Known,
     last: HashMap<String, Instant>,
     last_to: HashMap<(String, Option<IpAddr>), Instant>,
     told: HashMap<u32, Instant>, // processes told in their terminal
     launchers: Vec<apps::Launcher>,
     // Programs whose first connection was announced (medium), kept across boots: announced.txt, one path per line
     announced: BTreeSet<String>,
+    answers: Answers,
 }
 
 fn announced_path() -> PathBuf {
@@ -255,11 +611,15 @@ fn announced_path() -> PathBuf {
 }
 
 impl Notifier {
-    fn handle(&mut self, e: &progs::Event, counts: &mut Counts) {
-        if e.verdict == progs::ALL {
-            self.announce(e);
-        } else {
-            self.refused(e, counts);
+    // A batch of the ring buffer. Every process is identified first: handling an event takes long enough for the next to end
+    fn handle(&mut self, events: &[progs::Event], counts: &mut Counts, started: &mut Started) {
+        let who: Vec<Option<Origin>> =
+            events.iter().map(|e| (e.verdict != progs::ALL).then(|| origin(&mut self.known, e))).collect();
+        for (e, who) in events.iter().zip(who) {
+            match who {
+                None => self.announce(e),
+                Some(who) => self.refused(e, who, counts, started),
+            }
         }
     }
 
@@ -269,60 +629,86 @@ impl Notifier {
         if !self.announced.insert(path.clone()) {
             return;
         }
-        let text: String = self.announced.iter().map(|p| format!("{p}\n")).collect();
+        let text = self.announced.iter().fold(String::new(), |mut text, p| {
+            text.push_str(p);
+            text.push('\n');
+            text
+        });
         let _ = fs::create_dir_all(state_dir()).and_then(|()| fs::write(announced_path(), text));
         let name = apps::name_of(&path, &self.launchers);
-        ask(
-            &tr("{} used the network for the first time", &[&name]),
-            &tr(
+        let q = Question {
+            title: tr("{} used the network for the first time", &[&name]),
+            body: tr(
                 "It has no rule, so Douane let it through. Refuse it, or keep it to the local network; nothing to do to let it go on.",
                 &[],
             ),
-            &[("none", tr("Refuse", &[])), ("lan", tr("Local network only", &[]))],
-            &path,
-        );
+            more: String::new(),
+            rows: Vec::new(),
+            choices: vec![
+                choice("none", tr("Refuse", &[]), String::new()),
+                choice("lan", tr("Local network only", &[]), String::new()),
+            ],
+        };
+        ask(q, &path, &name, &self.answers, false);
     }
 
-    fn refused(&mut self, e: &progs::Event, counts: &mut Counts) {
-        let path = program_of(e);
+    fn refused(&mut self, e: &progs::Event, who: Origin, counts: &mut Counts, started: &mut Started) {
+        let Origin { path, asked: by } = who;
         *counts.entry((today(), path.clone())).or_insert(0) += 1;
+        if rules::is_interpreter(&path)
+            && let Some(by) = &by
+        {
+            *started.entry((today(), path.clone(), by.clone())).or_insert(0) += 1;
+        }
         let data =
             format!("{{\"program\":{},\"pid\":{},\"family\":{},\"port\":{}}}", json_string(&path), e.pid, e.family, e.port());
         spawn("fili-event", &["emit", "firewall.refused", &data]);
+        // Strict, no rule: the program to ask; refused once and still running, or its question closed a moment ago: silent
+        let asked = by.filter(|_| e.unruled == progs::UNRULED);
+        let mut due = false;
+        if let Some(asked) = &asked
+            && let Ok(mut a) = self.answers.lock()
+        {
+            note_attempt(&mut a, asked, e.pid, e.address(), e.port());
+            match question_state(&mut a, asked, Instant::now()) {
+                Some(false) => return,
+                Some(true) => due = true,
+                None => {}
+            }
+        }
         // From a terminal: said there, under the command that failed, and not in a notification
         if e.unruled != progs::UNRULED && self.tell_terminal(e, &path) {
             return;
         }
-        let every = if mode() == rules::Mode::Light { Duration::from_secs(86400) } else { Duration::from_secs(3600) };
+        let every = if mode() == rules::Mode::Light { Duration::from_hours(24) } else { Duration::from_secs(3600) };
         let to = (path.clone(), e.address());
-        if self.last_to.get(&to).is_some_and(|t| t.elapsed() < every)
-            || self.last.get(&path).is_some_and(|t| t.elapsed() < Duration::from_secs(60))
+        if !due
+            && (self.last_to.get(&to).is_some_and(|t| t.elapsed() < every)
+                || self.last.get(&path).is_some_and(|t| t.elapsed() < Duration::from_secs(60)))
         {
             return;
         }
         // A question is asked once per program
-        if e.unruled == progs::UNRULED && self.last.get(&path).is_some_and(|t| t.elapsed() < every) {
+        if !due && e.unruled == progs::UNRULED && self.last.get(&path).is_some_and(|t| t.elapsed() < every) {
             return;
         }
         self.last.insert(path.clone(), Instant::now());
         self.last_to.insert(to, Instant::now());
         // Strict: no rule yet, so a question; the answer is the rule
-        if e.unruled == progs::UNRULED {
-            if let Some(asked) = program_to_ask(e) {
-                let name = apps::name_of(&asked, &self.launchers);
-                ask(
-                    &tr("{} wants the network", &[&name]),
-                    &tr("No rule yet, so its connection was refused. Your answer becomes its rule.", &[]),
-                    &[
-                        ("once", tr("Allow once", &[])),
-                        ("all", tr("Always allow", &[])),
-                        ("lan", tr("Local network only", &[])),
-                        ("none", tr("Never", &[])),
-                    ],
-                    &asked,
-                );
-                return;
-            }
+        if let Some(asked) = asked {
+            let name = apps::name_of(&asked, &self.launchers);
+            let q = Question {
+                title: tr("{} wants the network", &[&name]),
+                body: tr("No rule yet, so its connection was refused.", &[]),
+                more: tr(
+                    "Your answer becomes its rule, but for Allow once and Deny once: they last until it quits, nothing is kept, and Douane asks again next time.",
+                    &[],
+                ),
+                rows: details(e, &asked),
+                choices: strict_choices(opinion::available(), password_asked()),
+            };
+            ask(q, &asked, &name, &self.answers, true);
+            return;
         }
         let name = apps::name_of(&path, &self.launchers);
         let body = if e.unruled == progs::UNRULED {
@@ -341,17 +727,17 @@ impl Notifier {
     // One line in the controlling terminal of the refused process, once per process; false when it has none (or one
     // that is not the user's)
     fn tell_terminal(&mut self, e: &progs::Event, path: &str) -> bool {
+        use std::io::Write;
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
         let Some(tty) = terminal_of(e) else { return false };
         self.told.retain(|_, t| t.elapsed() < Duration::from_secs(60));
         if self.told.contains_key(&e.pid) {
             return true;
         }
-        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
         let Ok(mut f) = fs::OpenOptions::new().write(true).custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK).open(&tty) else {
             return false;
         };
-        // SAFETY: getuid has no failure
-        if f.metadata().map_or(true, |m| m.uid() != unsafe { libc::getuid() }) {
+        if f.metadata().map_or(true, |m| m.uid() != crate::sys::uid()) {
             return false;
         }
         let name = apps::name_of(path, &self.launchers);
@@ -361,7 +747,6 @@ impl Notifier {
             why(e, &sites_of(path)),
             tr("Change the rule in Douane, or: fili-firewall rule set {}", &[path])
         );
-        use std::io::Write;
         if f.write_all(line.as_bytes()).is_err() {
             return false;
         }
@@ -457,6 +842,7 @@ fn pin_inode() -> Option<u64> {
     fs::metadata(engine::events_pin()).ok().map(|m| m.ino())
 }
 
+#[allow(clippy::too_many_lines)] // the loop of the watcher: set-up, then one branch per source of events
 pub fn run() -> io::Result<()> {
     let mut ring = loop {
         match Ring::open() {
@@ -474,14 +860,21 @@ pub fn run() -> io::Result<()> {
     for (fd, tag) in [(ring.fd.as_raw_fd(), 0u64), (ino, 1u64)] {
         let mut ev = libc::epoll_event { events: libc::EPOLLIN as u32, u64: tag };
         // SAFETY: valid descriptors
-        if unsafe { libc::epoll_ctl(ep, libc::EPOLL_CTL_ADD, fd, &mut ev) } != 0 {
+        if unsafe { libc::epoll_ctl(ep, libc::EPOLL_CTL_ADD, fd, &raw mut ev) } != 0 {
             return Err(io::Error::last_os_error());
         }
     }
     let mut watched = watch_folders(ino, &root_rules());
     let announced = fs::read_to_string(announced_path()).unwrap_or_default().lines().map(String::from).collect();
-    let mut notifier =
-        Notifier { last: HashMap::new(), last_to: HashMap::new(), told: HashMap::new(), launchers: apps::launchers(), announced };
+    let mut notifier = Notifier {
+        known: Known::new(),
+        last: HashMap::new(),
+        last_to: HashMap::new(),
+        told: HashMap::new(),
+        launchers: apps::launchers(),
+        announced,
+        answers: Answers::default(),
+    };
     let counts_path = state_dir().join("refusals.tsv");
     let mut pending: Option<Instant> = None;
     let mut events = [libc::epoll_event { events: 0, u64: 0 }; 4];
@@ -503,6 +896,13 @@ pub fn run() -> io::Result<()> {
                 refresh_by_root();
             }
             once_dropped = gone;
+            // Refused once: forgotten when the program quits, so its next launch is asked again
+            if let Ok(mut a) = notifier.answers.lock() {
+                let runs = |p: &str| ident::of(Path::new(p)).is_ok_and(|id| engine::running(&id));
+                forget_gone(&mut a.denied, runs);
+                a.closed.retain(|p, _| runs(p));
+                a.tried.retain(|p, _| runs(p));
+            }
             let now = pin_inode();
             if now.is_some()
                 && now != ring_pin
@@ -512,7 +912,7 @@ pub fn run() -> io::Result<()> {
                 // SAFETY: valid descriptors; the old one is removed before it is closed
                 unsafe {
                     libc::epoll_ctl(ep, libc::EPOLL_CTL_DEL, ring.fd.as_raw_fd(), std::ptr::null_mut());
-                    libc::epoll_ctl(ep, libc::EPOLL_CTL_ADD, new.fd.as_raw_fd(), &mut ev);
+                    libc::epoll_ctl(ep, libc::EPOLL_CTL_ADD, new.fd.as_raw_fd(), &raw mut ev);
                 }
                 ring = new;
                 ring_pin = now;
@@ -534,8 +934,13 @@ pub fn run() -> io::Result<()> {
                 let refused = ring.drain();
                 if !refused.is_empty() {
                     let mut counts = read_counts(&counts_path);
-                    for e in &refused {
-                        notifier.handle(e, &mut counts);
+                    let mut started = read_started(&started_path());
+                    let before = started.clone();
+                    notifier.handle(&refused, &mut counts, &mut started);
+                    // Before the counts: the window reads both again when either changes, and counts without what started
+                    // them would show for a moment
+                    if started != before {
+                        let _ = write_started(&started_path(), &started, &counts);
                     }
                     let _ = write_counts(&counts_path, &counts);
                 }
@@ -573,6 +978,118 @@ pub fn run() -> io::Result<()> {
 mod tests {
     use super::*;
 
+    // "Deny once" comes right after "Allow once", before the answers that become rules; each says what it does, the
+    // password only when the setting asks for it, never for "Never"
+    #[test]
+    fn deny_once_follows_allow_once() {
+        let c = strict_choices(false, false);
+        let keys: Vec<&str> = c.iter().map(|c| c.key).collect();
+        assert_eq!(keys, ["once", "deny", "all", "lan", "none"]);
+        assert!(c.iter().all(|c| !c.hint.is_empty() && !c.hint.contains("password")));
+        let asked: Vec<&str> =
+            strict_choices(false, true).iter().filter(|c| c.hint.contains("password")).map(|c| c.key).collect();
+        assert_eq!(asked, ["once", "all", "lan"]);
+    }
+
+    // "Ask Lia's opinion…" only where she is installed, last; once asked, the same question comes back without it,
+    // saying the choice is still to make
+    #[test]
+    fn asking_lia_keeps_the_question() {
+        let q = Question {
+            title: "a wants the network".into(),
+            body: "No rule yet.".into(),
+            more: String::new(),
+            rows: vec![("Program".into(), "/usr/bin/a".into())],
+            choices: strict_choices(true, false),
+        };
+        assert_eq!(q.choices.last().map(|c| (c.key, c.label.as_str())), Some((LIA, "Ask Lia's Opinion…")));
+        let again = q.after_lia();
+        let keys: Vec<&str> = again.choices.iter().map(|c| c.key).collect();
+        assert_eq!(keys, ["once", "deny", "all", "lan", "none"]);
+        assert!(again.body.starts_with("No rule yet. ") && again.body.contains("the choice stays yours"));
+        assert_eq!((again.title.as_str(), &again.rows), (q.title.as_str(), &q.rows));
+        assert!(!again.offers_lia() && !again.after_lia().body.is_empty());
+    }
+
+    // The bubble (no window) has all the answers as buttons; Lia also on the click of the bubble, said in its text
+    #[test]
+    fn bubble_when_no_window() {
+        let q = Question {
+            title: "t".into(),
+            body: "b".into(),
+            more: "m".into(),
+            rows: Vec::new(),
+            choices: strict_choices(true, false),
+        };
+        let args = q.notify_args();
+        let buttons: Vec<&str> =
+            args.iter().filter_map(|a| a.split_once('=').map(|(k, _)| k)).filter(|k| !k.contains(' ')).collect();
+        assert_eq!(buttons, ["once", "deny", "all", "lan", "none", LIA, "default"]);
+        assert!(args.last().is_some_and(|b| b.starts_with("b m ") && b.contains("Click the bubble")));
+        let plain = q.after_lia().notify_args();
+        assert!(!plain.iter().any(|a| a.starts_with("default=")) && !plain.last().unwrap().contains("Click the bubble"));
+    }
+
+    // What the window reads: valid JSON with the facts and, for each answer, its key, label and what it does
+    #[test]
+    fn window_reads_the_question() {
+        let q = Question {
+            title: "\"a\" wants".into(),
+            body: "line\nnext".into(),
+            more: "not in the window".into(),
+            rows: vec![("Program".into(), "/usr/bin/a".into())],
+            choices: vec![choice("none", tr("Never", &[]), "x".into())],
+        };
+        assert_eq!(
+            q.json(),
+            r#"{"title":"\"a\" wants","text":"line\u000anext","rows":[["Program","/usr/bin/a"]],"choices":[{"key":"none","label":"Never","hint":"x"}]}"#
+        );
+    }
+
+    // The attempts of a pending question are counted per address, for a bounded number of programs, and dropped with it
+    #[test]
+    fn attempts_kept_for_the_brief() {
+        let mut p = Pending::default();
+        let a: Option<IpAddr> = Some("9.9.9.9".parse().unwrap());
+        note_attempt(&mut p, "/usr/bin/a", 10, a, 443);
+        note_attempt(&mut p, "/usr/bin/a", 11, a, 443);
+        assert_eq!(p.tried["/usr/bin/a"].0, 11);
+        assert_eq!(p.tried["/usr/bin/a"].1[0].times, 2);
+        for i in 0..MAX_TRIED_PROGRAMS + 5 {
+            note_attempt(&mut p, &format!("/usr/bin/p{i}"), 1, a, 53);
+        }
+        assert_eq!(p.tried.len(), MAX_TRIED_PROGRAMS);
+    }
+
+    // A program refused once is kept while it runs, forgotten when it quits
+    #[test]
+    fn denied_once_forgotten_when_gone() {
+        let mut d: BTreeSet<String> = ["/usr/bin/a", "/usr/bin/b"].map(String::from).into();
+        forget_gone(&mut d, |p| p == "/usr/bin/a");
+        assert_eq!(d.into_iter().collect::<Vec<_>>(), ["/usr/bin/a"]);
+    }
+
+    // Refused once: silent. Closed without an answer: silent, then asked again past the usual limits after 5 min, 15 min,
+    // then every hour; silent while that question is open
+    #[test]
+    fn closed_question_comes_back_later_each_time() {
+        let t0 = Instant::now();
+        let mut p = Pending::default();
+        assert_eq!(question_state(&mut p, "/usr/bin/a", t0), None);
+        p.denied.insert("/usr/bin/a".into());
+        assert_eq!(question_state(&mut p, "/usr/bin/a", t0), Some(false));
+        let b = "/usr/bin/b";
+        let mut t = t0;
+        for wait in [5, 15, 60, 60] {
+            note_closed(&mut p, b, t);
+            let due = t + Duration::from_mins(wait);
+            assert_eq!(question_state(&mut p, b, t + Duration::from_secs(wait * 60 - 1)), Some(false));
+            assert_eq!(question_state(&mut p, b, due), Some(true));
+            assert_eq!(question_state(&mut p, b, due + Duration::from_mins(90)), Some(false), "asked, still open");
+            t = due + Duration::from_secs(30);
+        }
+    }
+
     // A program whose /proc entry cannot be read (ended, or holding capabilities) is found in PATH by its name, only
     // when it is the very file of the event
     #[test]
@@ -584,6 +1101,38 @@ mod tests {
         assert_eq!(program_of(&e), sh.to_string_lossy());
         e.ino += 1;
         assert_eq!(program_of(&e), "sh");
+    }
+
+    // The refusals of a process that ended since its first one are still its own, and never those of another file
+    #[test]
+    fn a_process_that_ended_is_still_known() {
+        let mut known = Known::new();
+        let before = Origin { path: "/home/u/ruby/bin/ruby".into(), asked: Some("/usr/bin/make".into()) };
+        known.insert(u32::MAX, (7, 42, before.clone()));
+        let mut e = progs::Event { pid: u32::MAX, dev: 7, ino: 42, ..Default::default() };
+        e.comm[..4].copy_from_slice(b"ruby");
+        assert_eq!(origin(&mut known, &e), before);
+        e.ino = 43;
+        assert_ne!(origin(&mut known, &e), before);
+    }
+
+    #[test]
+    fn what_started_an_interpreter_is_kept_with_the_counts() {
+        let dir = env::temp_dir().join(format!("fili-firewall-started-{}", std::process::id()));
+        let path = dir.join("started.tsv");
+        let (mut c, mut s) = (Counts::new(), Started::new());
+        for d in 1..=40 {
+            let day = format!("2026-11-{d:02}");
+            c.insert((day.clone(), "/r/ruby".into()), 3);
+            s.insert((day.clone(), "/r/ruby".into(), "/usr/bin/make".into()), 1);
+            s.insert((day, "/r/ruby".into(), "/usr/bin/foot".into()), 2);
+        }
+        write_started(&path, &s, &c).unwrap();
+        let back = read_started(&path);
+        assert_eq!(back.keys().next().unwrap().0, "2026-11-11");
+        assert_eq!(started_by(&back, "/r/ruby"), [("/usr/bin/foot", 60), ("/usr/bin/make", 30)]);
+        assert!(started_by(&back, "/r/node").is_empty());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -603,7 +1152,7 @@ mod tests {
 
     #[test]
     fn refusals_say_why_and_where() {
-        let e = |verdict, addr: [u8; 16]| progs::Event { verdict, port: 443u16.to_be() as u32, addr, ..Default::default() };
+        let e = |verdict, addr: [u8; 16]| progs::Event { verdict, port: u32::from(443u16.to_be()), addr, ..Default::default() };
         let mut v4 = [0u8; 16];
         v4[10..].copy_from_slice(&[0xff, 0xff, 185, 15, 59, 224]);
         let v6: [u8; 16] = "2001:db8::1".parse::<std::net::Ipv6Addr>().unwrap().octets();

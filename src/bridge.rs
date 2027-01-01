@@ -1,7 +1,7 @@
 // Objects exposed to QML (module Fili.Firewall): Fili, the environment (live theme, translations, window management, as in
 // every fili-* application), and Douane, which reads the rules, the refusals and the incoming settings with the core library
 // and changes them only through the programs that check them (`fili-firewall-engine` and the `fili-firewall` of Filigrane),
-// so that the window has no power of its own: a widening asks for the password there, as on the command line.
+// so that the window has no power of its own: polkit decides there, as on the command line.
 #[cxx_qt::bridge]
 pub mod qobject {
     unsafe extern "C++" {
@@ -36,6 +36,9 @@ pub mod qobject {
         fn theme_json(self: &Fili) -> QString;
         #[qinvokable]
         fn tr(self: &Fili, text: &QString) -> QString;
+        // The answer of a question (`--ask`): written on standard output, where the watcher reads it
+        #[qinvokable]
+        fn answer(self: &Fili, key: &QString);
         #[qinvokable]
         #[cxx_name = "windowControl"]
         fn window_control(self: &Fili) -> bool;
@@ -116,6 +119,8 @@ pub mod qobject {
         // The programs are in the kernel; the engine is installed
         #[qproperty(bool, loaded, READ, NOTIFY = changed)]
         #[qproperty(bool, installed, READ, NOTIFY = changed)]
+        // Allowing a program asks for the administrator password (`fili-firewall-engine password ask`)
+        #[qproperty(bool, ask_password, cxx_name = "askPassword", READ, NOTIFY = changed)]
         // A change is running (it may wait for the password)
         #[qproperty(bool, busy, READ, NOTIFY = busy_changed)]
         type Douane = super::DouaneRust;
@@ -136,7 +141,7 @@ pub mod qobject {
         #[qinvokable]
         fn run(self: Pin<&mut Douane>, tool: &QString, args: &QString);
         // What a new rule can be for: the applications of the launcher and the programs running now, as JSON
-        // [{key, name, detail, path, icon, running}]
+        // [{name, path, place, icon, app, running, command}]
         #[qinvokable]
         fn candidates(self: &Douane) -> QString;
         // The package that installed a program ("name-version"), "" when none
@@ -146,6 +151,15 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "isInterpreter"]
         fn is_interpreter(self: &Douane, path: &QString) -> bool;
+        // Not a shell, nor an interpreter of the system
+        #[qinvokable]
+        #[cxx_name = "takesRule"]
+        fn takes_rule(self: &Douane, path: &QString) -> bool;
+        // "Ask Lia's opinion…" on a program: hands Lia what Douane knows of it (core opinion.rs), in a session scoped to
+        // Douane (`fili-ai here TEXT`); offered only where the assistant is installed (Fili.liaAvailable)
+        #[qinvokable]
+        #[cxx_name = "askOpinion"]
+        fn ask_opinion(self: &Douane, path: &QString);
         #[qinvokable]
         #[cxx_name = "publishContext"]
         fn publish_context(self: &Douane, state: &QString);
@@ -169,7 +183,7 @@ use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
 
 use crate::{context, i18n, theme, window};
-use fili_firewall::{apps, root, rules, watch};
+use fili_firewall::{apps, opinion, root, rules, watch};
 
 fn home() -> String {
     std::env::var("HOME").unwrap_or_default()
@@ -212,11 +226,11 @@ fn ui_store(key: &str, value: &str) {
 
 // State of fili-theme ("light" or "dark"), like FiliTheme.qml of the fili-shell
 fn read_light() -> bool {
-    std::fs::read_to_string(state_dir().join("theme")).map(|t| t.trim() == "light").unwrap_or(false)
+    std::fs::read_to_string(state_dir().join("theme")).is_ok_and(|t| t.trim() == "light")
 }
 
 fn read_accent() -> String {
-    std::fs::read_to_string(state_dir().join("accent")).map(|t| t.trim().to_string()).unwrap_or_else(|_| "default".into())
+    std::fs::read_to_string(state_dir().join("accent")).map_or_else(|_| "default".into(), |t| t.trim().to_string())
 }
 
 pub fn args() -> Vec<String> {
@@ -228,19 +242,11 @@ pub fn args() -> Vec<String> {
 fn watch_dir(dir: PathBuf, then: impl Fn() -> bool + Send + 'static) {
     std::thread::spawn(move || {
         let _ = std::fs::create_dir_all(&dir);
-        let Ok(c) = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()) else { return };
-        let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
-        if fd < 0
-            || unsafe { libc::inotify_add_watch(fd, c.as_ptr(), libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO | libc::IN_CREATE) } < 0
-        {
+        let Some(mut events) = crate::sys::inotify(&dir, libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO | libc::IN_CREATE) else {
             return;
-        }
+        };
         let mut buf = [0u8; 4096];
-        loop {
-            if unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) } <= 0 || !then() {
-                return;
-            }
-        }
+        while matches!(std::io::Read::read(&mut events, &mut buf), Ok(n) if n > 0) && then() {}
     });
 }
 
@@ -281,7 +287,10 @@ impl cxx_qt::Initialize for qobject::Fili {
             })
             .is_ok()
         });
-        // Commands from `fili-firewall ctl`
+        // Commands from `fili-firewall ctl` (not for a question of the watcher: it is not the window ctl talks to)
+        if std::env::args().any(|a| a == "--ask") {
+            return;
+        }
         let qt = self.qt_thread();
         crate::ctl::serve(move |id, verb, arg| {
             let _ = qt.queue(move |mut f| f.as_mut().command(id, &QString::from(&verb), &QString::from(&arg)));
@@ -289,6 +298,8 @@ impl cxx_qt::Initialize for qobject::Fili {
     }
 }
 
+// QML invokables: cxx-qt exposes them as methods of the object, used or not
+#[expect(clippy::unused_self)]
 impl qobject::Fili {
     pub fn reply(&self, id: i32, answer: &QString) {
         crate::ctl::reply(id, &answer.to_string());
@@ -300,6 +311,13 @@ impl qobject::Fili {
 
     pub fn tr(&self, text: &QString) -> QString {
         QString::from(i18n::tr(&text.to_string()))
+    }
+
+    pub fn answer(&self, key: &QString) {
+        use std::io::Write;
+        let mut out = std::io::stdout();
+        let _ = writeln!(out, "{key}");
+        let _ = out.flush();
     }
 
     pub fn window_control(&self) -> bool {
@@ -368,7 +386,7 @@ impl qobject::Fili {
     }
 
     pub fn logs(&self, since: i32) -> QString {
-        let (seq, entries) = crate::logs::since(since.max(0) as u64);
+        let (seq, entries) = crate::logs::since(u64::from(since.max(0).unsigned_abs()));
         QString::from(&serde_json::json!({ "seq": seq, "entries": entries }).to_string())
     }
 
@@ -427,6 +445,8 @@ impl qobject::Fili {
 
 // ---- Douane: what the window reads and changes ----------------------------------------------------------------------
 
+// One flag per property the QML binds to
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Default)]
 pub struct DouaneRust {
     rules: QString,
@@ -435,13 +455,14 @@ pub struct DouaneRust {
     incoming: QString,
     loaded: bool,
     installed: bool,
+    ask_password: bool,
     busy: bool,
     // A reload was asked while one ran: once more after it
     reading: bool,
     again: bool,
 }
 
-/// The engine: FILI_FIREWALL_ENGINE, else next to this program (an installed package, `make run`), else from PATH
+/// The engine: `FILI_FIREWALL_ENGINE`, else next to this program (an installed package, `make run`), else from PATH
 fn engine_bin() -> PathBuf {
     if let Some(p) = std::env::var_os("FILI_FIREWALL_ENGINE").filter(|p| !p.is_empty()) {
         return PathBuf::from(p);
@@ -453,7 +474,7 @@ fn engine_bin() -> PathBuf {
         .unwrap_or_else(|| "fili-firewall-engine".into())
 }
 
-/// The incoming firewall of Filigrane (`fili-firewall`, a script of the distribution); FILI_FIREWALL_CLI for the tests
+/// The incoming firewall of Filigrane (`fili-firewall`, a script of the distribution); `FILI_FIREWALL_CLI` for the tests
 fn incoming_bin() -> Option<PathBuf> {
     match std::env::var_os("FILI_FIREWALL_CLI").filter(|p| !p.is_empty()) {
         Some(p) => Some(PathBuf::from(p)),
@@ -507,56 +528,63 @@ fn last_days(today: &str, n: usize) -> Vec<String> {
 fn day_to_time(day: &str) -> Option<i64> {
     let mut f = day.split('-').map(|x| x.parse::<i32>().ok());
     let (y, m, d) = (f.next()??, f.next()??, f.next()??);
-    // SAFETY: a plain struct for timegm
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    tm.tm_year = y - 1900;
-    tm.tm_mon = m - 1;
-    tm.tm_mday = d;
-    tm.tm_hour = 12;
-    // SAFETY: tm is initialised
-    Some(unsafe { libc::timegm(&mut tm) })
+    Some(fili_firewall::sys::utc_noon(y, m, d))
 }
 
 fn time_to_day(t: i64) -> String {
-    // SAFETY: a plain struct filled by gmtime_r
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe { libc::gmtime_r(&t, &mut tm) };
-    format!("{:04}-{:02}-{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday)
+    let (y, m, d) = fili_firewall::sys::utc_ymd(t);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// Per program: refusals in 30 days, in the week, the last day, the days
+type Usage<'a> = (u64, u64, &'a str, Vec<(&'a str, u64)>);
+
+/// The path as shown: the home folder is `~`
+fn place(path: &str) -> String {
+    let home = std::env::var("HOME").unwrap_or_default();
+    match path.strip_prefix(home.as_str()) {
+        Some(rest) if home.len() > 1 && rest.starts_with('/') => format!("~{rest}"),
+        _ => path.to_string(),
+    }
 }
 
 /// Everything the window shows: (rules, mode, refusals, loaded)
 pub fn read_state(
     r: &rules::Rules,
     counts: &watch::Counts,
+    started: &watch::Started,
     today: &str,
     launchers: &[apps::Launcher],
 ) -> (String, String, String) {
     let week = last_days(today, 7);
     let since = week.first().cloned().unwrap_or_default();
     // Per program: total of 30 days, of the week, the last day, the days
-    let mut per: BTreeMap<&str, (u64, u64, String, Vec<(String, u64)>)> = BTreeMap::new();
+    // Borrowed from `counts`: this runs on every refresh of the window
+    let mut per: BTreeMap<&str, Usage<'_>> = BTreeMap::new();
     for ((day, prog), n) in counts {
         let e = per.entry(prog.as_str()).or_default();
         e.0 += n;
         if *day >= since {
             e.1 += n;
         }
-        if *day > e.2 {
-            e.2 = day.clone();
+        if day.as_str() > e.2 {
+            e.2 = day.as_str();
         }
-        e.3.push((day.clone(), *n));
+        e.3.push((day.as_str(), *n));
     }
-    // The user's rules, then what the applications declare for the other programs (origin "package")
-    let mut all = r.declared.clone();
-    all.retain(|p, _| !r.apps.contains_key(p));
-    all.extend(r.apps.clone());
+    // The user's rules, then what the applications declare for the other programs (origin "package"); borrowed, not
+    // copied
+    let all: BTreeMap<&str, &rules::Rule> =
+        r.declared.iter().filter(|(p, _)| !r.apps.contains_key(*p)).chain(r.apps.iter()).map(|(p, x)| (p.as_str(), x)).collect();
     let rules_json: Vec<serde_json::Value> = all
         .iter()
         .map(|(p, x)| {
-            let c = per.get(p.as_str());
+            let c = per.get(*p);
             serde_json::json!({
                 "program": p,
                 "name": apps::name_of(p, launchers),
+                "icon": apps::icon_of(p, launchers),
+                "place": place(p),
                 "allow": x.allow.name(),
                 "sites": x.sites,
                 "note": x.note,
@@ -564,20 +592,40 @@ pub fn read_state(
                 "date": x.date,
                 "found": Path::new(p).exists(),
                 "week": c.map_or(0, |c| c.1),
-                "last": c.map_or(String::new(), |c| c.2.clone()),
+                "last": c.map_or("", |c| c.2),
             })
         })
         .collect();
     let mut refused: Vec<serde_json::Value> = per
         .iter()
         .map(|(p, (count, w, last, days))| {
+            // What started an interpreter: the rule to give is theirs
+            let by: Vec<serde_json::Value> = watch::started_by(started, p)
+                .iter()
+                .map(|(b, n)| {
+                    serde_json::json!({
+                        "program": b,
+                        "name": apps::name_of(b, launchers),
+                        "icon": apps::icon_of(b, launchers),
+                        "place": place(b),
+                        "count": n,
+                        "found": Path::new(b).exists(),
+                        "allow": all.get(*b).map_or("", |x| x.allow.name()),
+                    })
+                })
+                .collect();
             serde_json::json!({
+                "interpreter": rules::is_interpreter(p),
+                "startedBy": by,
                 "program": p,
                 "name": apps::name_of(p, launchers),
+                "icon": apps::icon_of(p, launchers),
+                "place": place(p),
                 "count": count,
                 "week": w,
                 "last": last,
                 "days": days,
+                "found": p.starts_with('/') && Path::new(p).exists(),
                 "allow": all.get(*p).map_or("", |x| x.allow.name()),
             })
         })
@@ -615,8 +663,8 @@ fn path_commands_in(path: &str) -> Vec<(String, String)> {
 }
 
 fn running_programs() -> Vec<String> {
-    // SAFETY: plain query
-    let me = unsafe { libc::getuid() };
+    use std::os::unix::fs::MetadataExt;
+    let me = fili_firewall::sys::uid();
     let mut out: Vec<String> = Vec::new();
     let Ok(dir) = std::fs::read_dir("/proc") else { return out };
     for e in dir.flatten() {
@@ -624,7 +672,6 @@ fn running_programs() -> Vec<String> {
         if !name.to_string_lossy().bytes().all(|b| b.is_ascii_digit()) {
             continue;
         }
-        use std::os::unix::fs::MetadataExt;
         if e.metadata().map(|m| m.uid()).ok() != Some(me) {
             continue;
         }
@@ -658,6 +705,8 @@ fn run_tool(bin: &Path, args: &[String]) -> (bool, String) {
     }
 }
 
+// QML invokables: cxx-qt exposes them as methods of the object, used or not
+#[expect(clippy::unused_self)]
 impl qobject::Douane {
     pub fn reload(mut self: Pin<&mut Self>) {
         if self.reading {
@@ -670,7 +719,8 @@ impl qobject::Douane {
             let launchers = apps::launchers();
             let r = current_rules();
             let counts = watch::read_counts(&watch::state_dir().join("refusals.tsv"));
-            let (rules_json, mode, refusals) = read_state(&r, &counts, &watch::today(), &launchers);
+            let (rules_json, mode, refusals) =
+                read_state(&r, &counts, &watch::read_started(&watch::started_path()), &watch::today(), &launchers);
             let incoming = match incoming_bin() {
                 Some(bin) => {
                     let out = Command::new(&bin).arg("list").stdin(Stdio::null()).stderr(Stdio::null()).output();
@@ -684,6 +734,7 @@ impl qobject::Douane {
             .to_string();
             let loaded = fili_firewall::engine::loaded();
             let installed = engine_bin().is_file();
+            let ask_password = std::path::Path::new(&fili_firewall::root::ask_mark_path()).exists();
             let _ = qt.queue(move |mut d| {
                 {
                     let mut m = d.as_mut().rust_mut();
@@ -693,6 +744,7 @@ impl qobject::Douane {
                     m.incoming = QString::from(&incoming);
                     m.loaded = loaded;
                     m.installed = installed;
+                    m.ask_password = ask_password;
                     m.reading = false;
                 }
                 d.as_mut().changed();
@@ -744,7 +796,8 @@ impl qobject::Douane {
             }
             seen.push(p.clone());
             out.push(serde_json::json!({
-                "key": l.id, "name": l.name, "detail": p, "path": p, "icon": l.id, "running": running.contains(&p),
+                "name": apps::name_of(&p, &launchers), "path": p, "place": place(&p), "icon": apps::icon_of(&p, &launchers),
+                "app": true, "running": running.contains(&p),
             }));
         }
         for p in running {
@@ -753,7 +806,8 @@ impl qobject::Douane {
             }
             seen.push(p.clone());
             out.push(serde_json::json!({
-                "key": p, "name": apps::name_of(&p, &launchers), "detail": p, "path": p, "icon": "", "running": true,
+                "name": apps::name_of(&p, &launchers), "path": p, "place": place(&p), "icon": apps::icon_of(&p, &launchers),
+                "app": false, "running": true,
             }));
         }
         // The commands of PATH (curl, git…): offered once something is typed, after the rest
@@ -763,7 +817,7 @@ impl qobject::Douane {
             }
             seen.push(p.clone());
             out.push(serde_json::json!({
-                "key": p, "name": name, "detail": p, "path": p, "icon": "", "running": false, "command": true,
+                "name": name, "path": p, "place": place(&p), "icon": "", "app": false, "running": false, "command": true,
             }));
         }
         out.sort_by(|a, b| {
@@ -771,7 +825,7 @@ impl qobject::Douane {
             let n = |v: &serde_json::Value| {
                 (
                     v["command"].as_bool() == Some(true),
-                    v["icon"].as_str() == Some(""),
+                    v["app"].as_bool() != Some(true),
                     v["name"].as_str().unwrap_or("").to_lowercase(),
                 )
             };
@@ -788,6 +842,22 @@ impl qobject::Douane {
 
     pub fn is_interpreter(&self, path: &QString) -> bool {
         rules::is_interpreter(&path.to_string())
+    }
+
+    pub fn takes_rule(&self, path: &QString) -> bool {
+        rules::takes_rule(&path.to_string())
+    }
+
+    pub fn ask_opinion(&self, path: &QString) {
+        let path = path.to_string();
+        if path.is_empty() || !opinion::available() {
+            return;
+        }
+        // xbps-query and the processes are read away from the interface
+        std::thread::spawn(move || {
+            let name = apps::name_of(&path, &apps::launchers());
+            opinion::ask(&opinion::brief(&opinion::gather(&path, &name, None, None, false)), true);
+        });
     }
 
     pub fn publish_context(&self, state: &QString) {
@@ -809,7 +879,7 @@ impl cxx_qt::Initialize for qobject::Douane {
             if dir.starts_with("/etc") && !dir.is_dir() {
                 continue;
             }
-            watch_dir(dir, move || qt.queue(|d| d.reload()).is_ok());
+            watch_dir(dir, move || qt.queue(qobject::Douane::reload).is_ok());
         }
     }
 }
@@ -843,7 +913,10 @@ mod tests {
         c.insert(("2026-12-01".into(), "/usr/bin/a".into()), 5);
         c.insert(("2026-12-14".into(), "/usr/bin/a".into()), 2);
         c.insert(("2026-12-15".into(), "/usr/bin/b".into()), 1);
-        let (rules_json, mode, refused) = read_state(&r, &c, "2026-12-15", &[]);
+        c.insert(("2026-12-13".into(), "/home/u/ruby".into()), 4);
+        let mut s = watch::Started::new();
+        s.insert(("2026-12-13".into(), "/home/u/ruby".into(), "/usr/bin/a".into()), 4);
+        let (rules_json, mode, refused) = read_state(&r, &c, &s, "2026-12-15", &[]);
         let rules_v: serde_json::Value = serde_json::from_str(&rules_json).unwrap();
         let refused_v: serde_json::Value = serde_json::from_str(&refused).unwrap();
         assert_eq!(mode, "light");
@@ -851,8 +924,14 @@ mod tests {
         assert_eq!(rules_v[0]["last"], "2026-12-14");
         assert_eq!(refused_v[0]["program"], "/usr/bin/b", "the most recent first");
         assert_eq!(refused_v[0]["allow"], "");
+        assert_eq!(refused_v[0]["found"], false);
+        assert_eq!(refused_v[0]["place"], "/usr/bin/b");
         assert_eq!(refused_v[1]["count"], 7);
         assert_eq!(refused_v[1]["allow"], "none");
+        assert_eq!(refused_v[1]["interpreter"], false);
+        assert_eq!(refused_v[2]["interpreter"], true);
+        assert_eq!(refused_v[2]["startedBy"][0]["program"], "/usr/bin/a");
+        assert_eq!(refused_v[2]["startedBy"][0]["allow"], "none");
     }
     #[test]
     fn commands_come_from_path_first_folder_first() {

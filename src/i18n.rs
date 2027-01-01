@@ -78,7 +78,7 @@ fn parse(text: &str) -> HashMap<String, String> {
 }
 
 pub fn tr(s: &str) -> &str {
-    catalog().get(s).map(String::as_str).unwrap_or(s)
+    catalog().get(s).map_or(s, String::as_str)
 }
 
 // XDG data directories: $XDG_DATA_HOME (default ~/.local/share), then $XDG_DATA_DIRS (default /usr/local/share:/usr/share)

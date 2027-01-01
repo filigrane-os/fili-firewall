@@ -9,6 +9,7 @@
 //   origin = "written"                   # written by the user, or "asked" (an answer to a question)
 //   date = "2026-12-15"
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Mode {
@@ -125,7 +126,10 @@ pub fn wire(name: &str) -> [u8; WIRE] {
     let mut out = [0u8; WIRE];
     let mut at = 0;
     for l in name.split('.') {
-        out[at] = l.len() as u8;
+        // A label of a checked site: at most 63 bytes (see `site`)
+        #[allow(clippy::cast_possible_truncation)]
+        let len = l.len() as u8;
+        out[at] = len;
         out[at + 1..at + 1 + l.len()].copy_from_slice(l.as_bytes());
         at += 1 + l.len();
     }
@@ -227,10 +231,11 @@ pub fn window_sections(text: &str) -> String {
     out
 }
 
+#[allow(clippy::too_many_lines)] // one pass over the lines of the file, a branch per kind of line
 pub fn parse(text: &str) -> Result<Rules, String> {
+    type Open = (String, Option<Verdict>, String, String, String, Vec<String>);
     let mut rules = Rules::default();
     let mut skipping = false;
-    type Open = (String, Option<Verdict>, String, String, String, Vec<String>);
     let mut current: Option<Open> = None;
     let close = |rules: &mut Rules, cur: Option<Open>| -> Result<(), String> {
         if let Some((path, allow, note, origin, date, sites)) = cur {
@@ -294,24 +299,24 @@ pub fn parse(text: &str) -> Result<Rules, String> {
         match (key.trim(), current.as_mut()) {
             ("mode", None) => {
                 rules.mode =
-                    Mode::parse(&value).ok_or_else(|| at(format!("mode must be light, medium or strict, not {value}")))?
+                    Mode::parse(&value).ok_or_else(|| at(format!("mode must be light, medium or strict, not {value}")))?;
             }
             ("allow", Some(c)) => {
                 c.1 = Some(
                     Verdict::parse(&value).ok_or_else(|| at(format!("allow must be all, sites, lan or none, not {value}")))?,
-                )
+                );
             }
             ("note", Some(c)) => {
                 if value.chars().count() > MAX_NOTE || value.contains('\n') {
                     return Err(at(format!("note: one line of at most {MAX_NOTE} characters")));
                 }
-                c.2 = value
+                c.2 = value;
             }
             ("origin", Some(c)) => {
                 if value != "written" && value != "asked" {
                     return Err(at(format!("origin must be written or asked, not {value}")));
                 }
-                c.3 = value
+                c.3 = value;
             }
             ("date", Some(c)) => {
                 let ok = value.len() == 10
@@ -319,7 +324,7 @@ pub fn parse(text: &str) -> Result<Rules, String> {
                 if !ok {
                     return Err(at(format!("date must be YYYY-MM-DD, not {value}")));
                 }
-                c.4 = value
+                c.4 = value;
             }
             (k, _) => return Err(at(format!("unknown key {k}"))),
         }
@@ -345,18 +350,18 @@ pub fn write(r: &Rules) -> String {
         "# Douane (fili-firewall): what each program may send to the network. Edited by the window and by\n\
          # `fili-firewall rule` (allow: all, sites, lan or none; mode: light, medium or strict).\n",
     );
-    s.push_str(&format!("mode = {}\n", quote(r.mode.name())));
+    let _ = writeln!(s, "mode = {}", quote(r.mode.name()));
     for (path, rule) in &r.apps {
-        s.push_str(&format!("\n[apps.{}]\nallow = {}\n", quote(path), quote(rule.allow.name())));
+        let _ = writeln!(s, "\n[apps.{}]\nallow = {}", quote(path), quote(rule.allow.name()));
         if !rule.sites.is_empty() {
-            s.push_str(&format!("sites = [{}]\n", rule.sites.iter().map(|n| quote(n)).collect::<Vec<_>>().join(", ")));
+            let _ = writeln!(s, "sites = [{}]", rule.sites.iter().map(|n| quote(n)).collect::<Vec<_>>().join(", "));
         }
         if !rule.note.is_empty() {
-            s.push_str(&format!("note = {}\n", quote(&rule.note)));
+            let _ = writeln!(s, "note = {}", quote(&rule.note));
         }
-        s.push_str(&format!("origin = {}\n", quote(&rule.origin)));
+        let _ = writeln!(s, "origin = {}", quote(&rule.origin));
         if !rule.date.is_empty() {
-            s.push_str(&format!("date = {}\n", quote(&rule.date)));
+            let _ = writeln!(s, "date = {}", quote(&rule.date));
         }
     }
     s
@@ -389,28 +394,29 @@ pub fn widening(old: &Rules, new: &Rules) -> Option<String> {
     None
 }
 
-// Interpreters never get a rule of their own: a script inherits the rule of the application that runs it
+fn base_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path).trim_end_matches(|c: char| c.is_ascii_digit() || c == '.')
+}
+
+// The shells, and `env`: they start everything, a rule for one would be a rule for the whole session
+fn is_shell(path: &str) -> bool {
+    matches!(base_name(path), "sh" | "bash" | "dash" | "zsh" | "fish" | "ksh" | "env")
+}
+
+// The programs that run the scripts of others: a script inherits the rule of the application that runs it, and a question
+// is about that application, never about the interpreter
 pub fn is_interpreter(path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or(path);
-    let base = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
-    matches!(
-        base,
-        "python"
-            | "sh"
-            | "bash"
-            | "dash"
-            | "zsh"
-            | "fish"
-            | "ksh"
-            | "perl"
-            | "node"
-            | "ruby"
-            | "lua"
-            | "luajit"
-            | "php"
-            | "tclsh"
-            | "env"
-    )
+    is_shell(path) || matches!(base_name(path), "python" | "perl" | "node" | "ruby" | "lua" | "luajit" | "php" | "tclsh")
+}
+
+// Whether a program may have a rule of its own. Of the interpreters, only a language the user installed (the ruby of a
+// version manager), for what it runs detached from any application. Never a shell, nor the interpreters of the system, that
+// its own tools share: links are followed, as the kernel knows the file and not its name (the python of a virtual
+// environment is /usr/bin/python3)
+pub fn takes_rule(path: &str) -> bool {
+    let real = std::fs::canonicalize(path).map_or_else(|_| path.to_string(), |p| p.to_string_lossy().into_owned());
+    let system = |p: &str| ["/usr/", "/bin/", "/sbin/"].iter().any(|d| p.starts_with(d));
+    [path, real.as_str()].iter().all(|p| !(is_shell(p) || is_interpreter(p) && system(&real)))
 }
 
 #[cfg(test)]
@@ -498,6 +504,27 @@ origin = "asked"
         let mut strict = old.clone();
         strict.mode = Mode::Strict;
         assert_eq!(widening(&old, &strict), None);
+    }
+
+    #[test]
+    fn only_the_languages_of_the_user_take_a_rule() {
+        for p in ["/home/u/.local/share/mise/installs/ruby/4.0.10/bin/ruby", "/home/u/.local/opt/tool/node", "/usr/bin/curl"] {
+            assert!(takes_rule(p), "{p}");
+        }
+        for p in ["/usr/bin/python3", "/usr/bin/ruby", "/bin/sh", "/usr/bin/env", "/home/u/bin/bash", "/home/u/bin/zsh"] {
+            assert!(!takes_rule(p), "{p}");
+        }
+        // A link in the home to a program of the system is that program
+        let dir = std::env::temp_dir().join(format!("douane-takes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["python", "tool"] {
+            let link = dir.join(name);
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink("/bin/sh", &link).unwrap();
+            // /bin/sh leads to a shell whatever its name (dash, bash)
+            assert!(!takes_rule(&link.to_string_lossy()), "{name}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

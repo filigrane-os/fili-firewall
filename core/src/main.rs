@@ -1,7 +1,8 @@
 // Douane (fili-firewall): which program may send what to the network. The engine is a set of programs in the kernel,
 // loaded at boot by root; this binary loads them (root verbs) and edits the rules (user verbs).
-use fili_firewall::root::{read_rules, root_rules_path, run_root, write_atomic};
+use fili_firewall::root::{ask_mark_path, off_mark_path, read_rules, root_rules_path, run_root, write_atomic};
 use fili_firewall::{apps, engine, i18n::tr, rules, watch};
+use std::fmt::Write as _;
 use std::{
     env,
     io::{self, Read},
@@ -20,15 +21,16 @@ const USAGE: &str = "usage: fili-firewall-engine VERB
   mode [light|medium|strict]                    show or change the mode
   refusals [--days N] [--json]                  refused connections, per program
   status [--json]                               whether the engine is in the kernel
+  on | off                                      put Douane in the kernel, or take it out until turned on again
+  password [ask|skip]                           whether allowing a program asks for the administrator password
   declared check FILE...                        check declarations of applications (shell/firewall/*.toml)
   watch                                         notify refusals, follow package updates (started at login)
 root:
-  load [--cgroup PATH]   unload   apply   tighten   refresh   once PATH";
+  load [--cgroup PATH]   unload   apply   tighten   refresh   once PATH   password-ask   password-skip";
 
 // The copy of the rules the kernel enforces: written by root only
 fn need_root() -> Result<(), String> {
-    // SAFETY: plain query
-    if unsafe { libc::geteuid() } != 0 {
+    if fili_firewall::sys::euid() != 0 {
         return Err(tr("this verb is for root (the service, or pkexec)", &[]));
     }
     Ok(())
@@ -57,6 +59,11 @@ fn root_verb(verb: &str, args: &[String]) -> Result<(), String> {
     match verb {
         "load" => {
             let cgroup = match args {
+                // Turned off (`off`): the service leaves the kernel alone until `on`
+                [] if Path::new(&off_mark_path()).exists() => {
+                    println!("{}", tr("Douane is turned off: nothing is filtered", &[]));
+                    return Ok(());
+                }
                 [] => engine::ROOT_CGROUP.to_string(),
                 [flag, path] if flag == "--cgroup" => path.clone(),
                 _ => return Err(USAGE.into()),
@@ -76,7 +83,7 @@ fn root_verb(verb: &str, args: &[String]) -> Result<(), String> {
             }
             Ok(())
         }
-        // Allow once: the program, while it runs (polkit asks as for apply: it allows more)
+        // Allow once: the program, while it runs (polkit treats it as apply: it allows more)
         "once" => {
             let [path] = args else { return Err(USAGE.into()) };
             if !path.starts_with('/') || rules::is_interpreter(path) {
@@ -90,7 +97,7 @@ fn root_verb(verb: &str, args: &[String]) -> Result<(), String> {
         }
         // The whole new rules, read on standard input
         "apply" => install(&stdin_rules()?),
-        // The same, refused when it allows anything the current rules do not: polkit lets it through without a password
+        // The same, refused when it allows anything the current rules do not: polkit never asks for it
         "tighten" => {
             let new = stdin_rules()?;
             let old = read_rules(Path::new(&root_rules_path()))?;
@@ -127,7 +134,7 @@ fn program(what: &str, launchers: &[apps::Launcher]) -> Result<String, String> {
     let path = apps::resolve(what, launchers).ok_or_else(|| tr("no program found for {}", &[what]))?;
     let path = path.to_string_lossy().into_owned();
     rules::check_path(&path)?;
-    if rules::is_interpreter(&path) {
+    if !rules::takes_rule(&path) {
         return Err(tr("{} runs scripts for other programs: give the rule to the application that starts it", &[&path]));
     }
     Ok(path)
@@ -139,7 +146,9 @@ fn json_string(s: &str) -> String {
         match c {
             '"' => o.push_str("\\\""),
             '\\' => o.push_str("\\\\"),
-            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(o, "\\u{:04x}", c as u32);
+            }
             c => o.push(c),
         }
     }
@@ -147,6 +156,7 @@ fn json_string(s: &str) -> String {
     o
 }
 
+#[allow(clippy::too_many_lines)] // one branch per sub-verb of `rule`
 fn rule_verb(args: &[String]) -> Result<(), String> {
     let launchers = apps::launchers();
     let mut r = user_rules()?;
@@ -173,7 +183,7 @@ fn rule_verb(args: &[String]) -> Result<(), String> {
             if !rest.is_empty() {
                 return Err(USAGE.into());
             }
-            if (allow == rules::Verdict::Sites) != !sites.is_empty() {
+            if (allow == rules::Verdict::Sites) == sites.is_empty() {
                 return Err(tr("sites needs at least one --site NAME, and --site only goes with sites", &[]));
             }
             let exists = r.apps.contains_key(&path);
@@ -191,6 +201,9 @@ fn rule_verb(args: &[String]) -> Result<(), String> {
                 origin: "written".into(),
                 date: watch::today(),
             };
+            if rules::is_interpreter(&path) {
+                eprintln!("{}", tr("{} runs scripts: every one of them gets this rule, whatever starts it", &[&path]));
+            }
             r.apps.insert(path.clone(), rule);
             rules::parse(&rules::write(&r))?; // a note the file could not hold is refused here
             save(&r)?;
@@ -231,9 +244,8 @@ fn rule_verb(args: &[String]) -> Result<(), String> {
         [v, rest @ ..] if v == "list" => {
             let json = matches!(rest, [f] if f == "--json");
             // The user's rules, then what the applications declare for the other programs (origin "package")
-            let mut all = r.declared.clone();
-            all.retain(|p, _| !r.apps.contains_key(p));
-            all.extend(r.apps.clone());
+            let all: std::collections::BTreeMap<&String, &rules::Rule> =
+                r.declared.iter().filter(|(p, _)| !r.apps.contains_key(*p)).chain(r.apps.iter()).collect();
             if json {
                 let items: Vec<String> = all
                     .iter()
@@ -299,8 +311,8 @@ fn refusals_verb(args: &[String]) -> Result<(), String> {
     let counts = watch::read_counts(&watch::state_dir().join("refusals.tsv"));
     let mut all: Vec<&String> = counts.keys().map(|(d, _)| d).collect();
     all.dedup();
-    let since = all.iter().rev().nth(days - 1).map(|d| d.as_str()).unwrap_or("");
-    let mut per: std::collections::BTreeMap<&str, u64> = Default::default();
+    let since = all.iter().rev().nth(days - 1).map_or("", |d| d.as_str());
+    let mut per: std::collections::BTreeMap<&str, u64> = std::collections::BTreeMap::default();
     for ((d, p), n) in &counts {
         if d.as_str() >= since {
             *per.entry(p).or_insert(0) += n;
@@ -310,13 +322,17 @@ fn refusals_verb(args: &[String]) -> Result<(), String> {
     list.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
     let launchers = apps::launchers();
     if json {
+        // `started_by`: for an interpreter, the applications that started it, the most refused first (30 days)
+        let started = watch::read_started(&watch::started_path());
         let items: Vec<String> = list
             .iter()
             .map(|(p, n)| {
+                let by: Vec<String> = watch::started_by(&started, p).iter().map(|(b, _)| json_string(b)).collect();
                 format!(
-                    "{{\"program\":{},\"name\":{},\"count\":{n}}}",
+                    "{{\"program\":{},\"name\":{},\"count\":{n},\"started_by\":[{}]}}",
                     json_string(p),
-                    json_string(&apps::name_of(p, &launchers))
+                    json_string(&apps::name_of(p, &launchers)),
+                    by.join(",")
                 )
             })
             .collect();
@@ -331,14 +347,76 @@ fn refusals_verb(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+// On and off, the switch of the status bar: `off` takes the engine out of the kernel and leaves a mark, so that the service
+// does not load it again at the next start; `on` removes the mark and loads it. The user's call goes through pkexec: on
+// needs no password (it only refuses more), off asks an administrator (it lets everything through).
+fn switch_verb(verb: &str, args: &[String]) -> Result<(), String> {
+    if !args.is_empty() {
+        return Err(USAGE.into());
+    }
+    if fili_firewall::sys::euid() != 0 {
+        return run_root(&[verb], None);
+    }
+    let mark = off_mark_path();
+    if verb == "off" {
+        write_atomic(Path::new(&mark), "", 0o644).map_err(|e| format!("{mark}: {e}"))?;
+        engine::unload().map_err(|e| e.to_string())?;
+        println!("{}", tr("Douane is turned off: nothing is filtered", &[]));
+        return Ok(());
+    }
+    if let Err(e) = std::fs::remove_file(&mark)
+        && e.kind() != io::ErrorKind::NotFound
+    {
+        return Err(format!("{mark}: {e}"));
+    }
+    if !engine::loaded() {
+        root_verb("load", &[])?;
+    }
+    Ok(())
+}
+
+// The setting "Ask for the administrator password to allow a program": a mark root writes (`root::ask_mark_path`), read
+// by the polkit rule of Douane. Asking is a tightening (`password-ask`, no password); skipping asks an administrator
+// (`password-skip`). Without an argument it says the current setting.
+fn password_verb(args: &[String]) -> Result<(), String> {
+    let mark = ask_mark_path();
+    match args {
+        [] => {
+            println!("{}", if Path::new(&mark).exists() { "ask" } else { "skip" });
+            Ok(())
+        }
+        [v] if v == "ask" || v == "skip" => {
+            let root = if v == "ask" { "password-ask" } else { "password-skip" };
+            if fili_firewall::sys::euid() != 0 {
+                return run_root(&[root], None);
+            }
+            password_root(root)
+        }
+        _ => Err(USAGE.into()),
+    }
+}
+
+fn password_root(verb: &str) -> Result<(), String> {
+    need_root()?;
+    let mark = ask_mark_path();
+    if verb == "password-ask" {
+        return write_atomic(Path::new(&mark), "", 0o644).map_err(|e| format!("{mark}: {e}"));
+    }
+    match std::fs::remove_file(&mark) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(format!("{mark}: {e}")),
+        _ => Ok(()),
+    }
+}
+
 fn status_verb(args: &[String]) -> Result<(), String> {
     let loaded = engine::loaded();
+    let off = !loaded && Path::new(&off_mark_path()).exists();
     let r = read_rules(Path::new(&root_rules_path()))?;
     let missing: Vec<&String> = r.apps.keys().filter(|p| !Path::new(p.as_str()).exists()).collect();
     if matches!(args, [f] if f == "--json") {
         let m: Vec<String> = missing.iter().map(|p| json_string(p)).collect();
         println!(
-            "{{\"loaded\":{loaded},\"mode\":{},\"rules\":{},\"missing\":[{}]}}",
+            "{{\"loaded\":{loaded},\"off\":{off},\"mode\":{},\"rules\":{},\"missing\":[{}]}}",
             json_string(r.mode.name()),
             r.apps.len(),
             m.join(",")
@@ -346,7 +424,13 @@ fn status_verb(args: &[String]) -> Result<(), String> {
     } else {
         println!(
             "{}",
-            if loaded { tr("Douane is in the kernel", &[]) } else { tr("Douane is not in the kernel: nothing is filtered", &[]) }
+            if loaded {
+                tr("Douane is in the kernel", &[])
+            } else if off {
+                tr("Douane is turned off: nothing is filtered", &[])
+            } else {
+                tr("Douane is not in the kernel: nothing is filtered", &[])
+            }
         );
         println!("{}", tr("mode: {}", &[r.mode.name()]));
         println!("{}", tr("rules: {}", &[&r.apps.len().to_string()]));
@@ -369,6 +453,9 @@ fn main() -> ExitCode {
         "mode" => mode_verb(rest),
         "refusals" => refusals_verb(rest),
         "status" => status_verb(rest),
+        "on" | "off" => switch_verb(verb, rest),
+        "password" => password_verb(rest),
+        "password-ask" | "password-skip" if rest.is_empty() => password_root(verb),
         "declared" => match rest {
             [v, files @ ..] if v == "check" && !files.is_empty() => {
                 let mut bad = Vec::new();

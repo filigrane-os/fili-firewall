@@ -1,7 +1,7 @@
 // Window of Douane (fili-firewall): what each program may send to the network. The anatomy of every fili-* window
 // (app-window.md of the filigrane-ui skill): sidebar (Outgoing: Programs, Refused; Incoming: Ports), the rule of the chosen
 // program in a panel on the right, the mode in the footer. The window has no power of its own: every change runs
-// `fili-firewall-engine` (outgoing) or `fili-firewall` (incoming), which ask for the password when a change allows more.
+// `fili-firewall-engine` (outgoing) or `fili-firewall` (incoming); polkit decides there whether a change asks for the password.
 // While open it follows the rules files and the refusal counts (inotify), without polling.
 // Shortcuts: Ctrl+1…3 pages, Ctrl+N new rule (or port), Return the rule of the chosen program, Delete removes it (after a
 // confirmation), Ctrl+R read again, Escape closes the details, Ctrl+B sidebar, Ctrl+W close.
@@ -33,9 +33,13 @@ ApplicationWindow {
     // ---- State ---------------------------------------------------------------------------------------------------
     readonly property var rules: JSON.parse(douane.rules || "[]")
     readonly property var refusals: JSON.parse(douane.refusals || "[]")
+    // Refused, still there and without a rule: what waits for the user
+    readonly property var undecided: refusals.filter(r => r.allow === "" && r.found && !r.interpreter)
     readonly property var incoming: JSON.parse(douane.incoming || "null")
     readonly property string mode: douane.mode || "light"
     readonly property bool busy: douane.busy
+    // The setting "Ask for the administrator password to allow a program" (off: no password for the rules)
+    readonly property bool askPassword: douane.askPassword
     readonly property var pages: [
         { id: "programs", label: Fili.tr("Programs"), icon: "list" },
         { id: "refused", label: Fili.tr("Refused"), icon: "circle-off" },
@@ -66,11 +70,12 @@ ApplicationWindow {
 
     // ---- Words -----------------------------------------------------------------------------------------------------
     readonly property var verdicts: [
-        { value: "all", label: Fili.tr("Internet and local network"), hue: "green", icon: "globe", text: Fili.tr("It may connect to any address, on the internet or on the local network.") },
-        { value: "sites", label: Fili.tr("Chosen sites only"), hue: "cyan", icon: "link", text: Fili.tr("Only the sites you list, each name whole (www.example.org is not example.org). A site sharing its addresses with others (a CDN) opens them too.") },
-        { value: "lan", label: Fili.tr("Local network only"), hue: "blue", icon: "router", text: Fili.tr("It may connect to this computer and to the devices of the local network (printer, NAS, phone), nothing beyond the router.") },
-        { value: "none", label: Fili.tr("Blocked"), hue: "red", icon: "circle-off", text: Fili.tr("It may not connect anywhere, not even to the local network.") }
+        { value: "all", label: Fili.tr("Internet and local network"), icon: "globe", text: Fili.tr("Any address, without limit.") },
+        { value: "sites", label: Fili.tr("Chosen sites only"), icon: "link", text: Fili.tr("The names you list, nothing else.") },
+        { value: "lan", label: Fili.tr("Local network only"), icon: "router", text: Fili.tr("This computer, the printer, the NAS, the phone; not the internet.") },
+        { value: "none", label: Fili.tr("Blocked"), icon: "circle-off", text: Fili.tr("No connection at all, not even to the local network.") }
     ]
+    readonly property string sitesNote: Fili.tr("Each name is taken whole: www.example.org is not example.org. Sites that share their addresses (a CDN) are opened together.")
     function verdict(v) { return verdicts.find(x => x.value === v) || null; }
     readonly property var modes: [
         { value: "light", label: Fili.tr("Light mode"), text: Fili.tr("Douane never asks. A program without a rule goes everywhere; only your rules refuse.") },
@@ -87,6 +92,16 @@ ApplicationWindow {
     function day(d) {
         const p = (d || "").split("-");
         return p.length === 3 ? new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2])).toLocaleDateString(Qt.locale(), Locale.ShortFormat) : d;
+    }
+
+    // "Today", "Yesterday", else the date in figures
+    function dayWords(d) {
+        const p = (d || "").split("-");
+        if (p.length !== 3)
+            return d || "";
+        const then = new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2])), now = new Date();
+        const ago = Math.round((new Date(now.getFullYear(), now.getMonth(), now.getDate()) - then) / 86400000);
+        return ago === 0 ? Fili.tr("Today") : ago === 1 ? Fili.tr("Yesterday") : day(d);
     }
 
     // ---- Changes ---------------------------------------------------------------------------------------------------
@@ -118,12 +133,22 @@ ApplicationWindow {
         if (!rules.some(r => r.program === program && r.origin !== "package"))
             return;
         confirmThen(Fili.tr("Delete the rule of %1?").replace("%1", nameOf(program)),
-            Fili.tr("The program goes back to what the mode gives it: in light mode, everywhere. Removing a refusal asks for the password."),
+            Fili.tr("The program goes back to what the mode gives it: in light mode, everywhere.")
+                + (win.askPassword ? " " + Fili.tr("Removing a refusal asks for the password.") : ""),
             Fili.tr("Delete"), "engine", ["rule", "rm", program]);
+    }
+    // "Ask Lia's Opinion…": Lia gets what Douane knows of the program and says what to do; the choice stays here
+    function askOpinion(program) {
+        if (program !== "" && Fili.liaAvailable())
+            douane.askOpinion(program);
     }
     function nameOf(program) {
         const r = rules.find(x => x.program === program) || refusals.find(x => x.program === program);
         return r ? r.name : program.split("/").pop();
+    }
+    function setAskPassword(on) {
+        if (on !== askPassword)
+            run(on ? Fili.tr("Ask for the password") : Fili.tr("No password"), "engine", ["password", on ? "ask" : "skip"]);
     }
     function setMode(m) {
         if (m !== mode)
@@ -141,6 +166,8 @@ ApplicationWindow {
         else
             addSheet.openFor(selectedProgram !== "" && !selectedRule ? selectedProgram : "");
     }
+    // The sheet for this very program (what started an interpreter)
+    function ruleFor(program) { addSheet.openFor(program); }
     function closePort(p) {
         confirmThen(Fili.tr("Close port %1?").replace("%1", p.proto.toUpperCase() + " " + p.port),
             p.name !== "" ? Fili.tr("Opened for %1: it will no longer receive connections.").replace("%1", p.name) : Fili.tr("Nothing will be able to connect to it any more."),
@@ -241,6 +268,7 @@ ApplicationWindow {
         // `new-rule [PATH]`: the sheet of a new rule, for this program when given
         "new-rule": { on: () => !win.busy, run: arg => arg !== "" ? addSheet.openFor(arg) : win.newRule() },
         "edit-rule": { on: () => win.selectedRule !== null, run: () => details.focusVerdict() },
+        "ask-lia": { on: () => win.selectedProgram !== "" && Fili.liaAvailable() && !douane.isInterpreter(win.selectedProgram), run: () => win.askOpinion(win.selectedProgram) },
         "delete-rule": { on: () => !win.busy && win.selectedRule !== null && win.selectedRule.origin !== "package", run: () => win.removeRule(win.selectedProgram) },
         "open-port": { on: () => !win.busy && win.incoming !== null && win.incoming.available, run: () => { win.setPage("ports"); portSheet.openNew(); } },
         "modes": { on: () => true, run: () => modesSheet.open() },
@@ -408,7 +436,7 @@ ApplicationWindow {
                 width: parent.width
                 title: Fili.tr("Outgoing")
                 PageRow { pageId: "programs"; count: win.rules.length > 0 ? String(win.rules.length) : "" }
-                PageRow { pageId: "refused"; count: win.refusals.length > 0 ? String(win.refusals.length) : "" }
+                PageRow { pageId: "refused"; count: win.undecided.length > 0 ? String(win.undecided.length) : "" }
             }
             FiliSidebarSection {
                 width: parent.width

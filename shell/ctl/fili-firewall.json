@@ -53,6 +53,10 @@
       "label": "Change Where It May Go"
     },
     {
+      "name": "ask-lia",
+      "label": "Ask Lia's Opinion…"
+    },
+    {
       "name": "delete-rule",
       "label": "Delete the Rule…",
       "keys": "Delete"
